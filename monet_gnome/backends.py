@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import apps, colors, gdm_helper, gsettings, gtk_css, paths, ptyxis, shell_extension, shell_theme, zed
+from . import apps, colors, firefox, gdm_helper, gsettings, gtk_css, paths, ptyxis, shell_extension, shell_theme, vscode, zed
 from .config import Config
 from .palette import Palette
 from .state import State
@@ -55,7 +55,7 @@ class BackendReport:
 
     @property
     def ok(self) -> bool:
-        return self.status in ("applied", "skipped")
+        return self.status in ("applied", "skipped", "unavailable")
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -344,6 +344,80 @@ class ZedBackend(Backend):
 
     def reset(self, state: State, dry_run: bool = False) -> BackendReport:
         detail, warnings = zed.reset(state, dry_run=dry_run)
+        return BackendReport(self.key, self.title, "applied", detail, warnings)
+
+
+# ---------------------------------------------------------------------------
+# App theming: VS Code
+
+
+class VSCodeBackend(Backend):
+    key = "vscode"
+    title = "VS Code"
+
+    def available(self) -> tuple[bool, str]:
+        return vscode.available()
+
+    def apply(self, context: ApplyContext) -> BackendReport:
+        if not context.config.apply_vscode:
+            if not vscode.has_state(context.state):
+                return BackendReport(self.key, self.title, "skipped", "Disabled in settings")
+            detail, warnings = vscode.reset(context.state, dry_run=context.dry_run)
+            return BackendReport(
+                self.key,
+                self.title,
+                "skipped",
+                f"Disabled in settings · {detail}",
+                warnings,
+            )
+        available, unavailable_detail = self.available()
+        if not available:
+            return BackendReport(self.key, self.title, "unavailable", unavailable_detail)
+        document = ThemeDocument.from_palette(context.palette)
+        detail, warnings = vscode.apply(
+            document, context.state, mode=context.mode, dry_run=context.dry_run
+        )
+        return BackendReport(self.key, self.title, "applied", detail, warnings)
+
+    def reset(self, state: State, dry_run: bool = False) -> BackendReport:
+        detail, warnings = vscode.reset(state, dry_run=dry_run)
+        return BackendReport(self.key, self.title, "applied", detail, warnings)
+
+
+# ---------------------------------------------------------------------------
+# App theming: Firefox
+
+
+class FirefoxBackend(Backend):
+    key = "firefox"
+    title = "Firefox"
+
+    def available(self) -> tuple[bool, str]:
+        return firefox.available()
+
+    def apply(self, context: ApplyContext) -> BackendReport:
+        if not context.config.apply_firefox:
+            if not firefox.has_state(context.state):
+                return BackendReport(self.key, self.title, "skipped", "Disabled in settings")
+            detail, warnings = firefox.reset(context.state, dry_run=context.dry_run)
+            return BackendReport(
+                self.key,
+                self.title,
+                "skipped",
+                f"Disabled in settings · {detail}",
+                warnings,
+            )
+        available, unavailable_detail = self.available()
+        if not available:
+            return BackendReport(self.key, self.title, "unavailable", unavailable_detail)
+        document = ThemeDocument.from_palette(context.palette)
+        detail, warnings = firefox.apply(
+            document, context.state, dry_run=context.dry_run
+        )
+        return BackendReport(self.key, self.title, "applied", detail, warnings)
+
+    def reset(self, state: State, dry_run: bool = False) -> BackendReport:
+        detail, warnings = firefox.reset(state, dry_run=dry_run)
         return BackendReport(self.key, self.title, "applied", detail, warnings)
 
 
@@ -1428,6 +1502,8 @@ BACKENDS: tuple[Backend, ...] = (
     Gtk3Backend(),
     PtyxisBackend(),
     ZedBackend(),
+    VSCodeBackend(),
+    FirefoxBackend(),
     QtBackend(),
     FlatpakBackend(),
     ShellBackend(),
