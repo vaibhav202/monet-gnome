@@ -22,7 +22,7 @@ from tests.common import (
     reset_environment,
 )
 from tests.test_engine import FakeFlatpak
-from monet_gnome import backends, cli, colors, gsettings, gtk_css, paths, shell_theme, watcher
+from monet_gnome import backends, cli, colors, gsettings, gtk_css, paths, shell_extension, shell_theme, watcher
 from monet_gnome.backends import (
     SHELL_DISABLED_KEY,
     SHELL_ENABLED_KEY,
@@ -203,7 +203,7 @@ class _E2EBase(unittest.TestCase):
             self.assertEqual(fake.env.get("QT_QPA_PLATFORMTHEME"), "gtk3")
             self.assertEqual(fake.env.get("KEEP"), "me")
 
-        # GNOME Shell theme and User Themes wiring.
+        # GNOME Shell theme, Monet's extension and User Themes wiring.
         schema_ok, schema_dir = backends.locate_user_theme_schema()
         self.assertTrue(schema_ok)
         if config.apply_shell:
@@ -216,13 +216,25 @@ class _E2EBase(unittest.TestCase):
             self.assertIn(roles["on_surface"].lower(), css.lower())
             self.assertNotIn("-st-accent", css)
             self.assertEqual(self._user_theme_name(), shell_theme.SHELL_THEME_NAME)
+            for path, content in shell_extension.files().items():
+                self.assertTrue(path.is_file(), path)
+                self.assertEqual(path.read_text(encoding="utf-8"), content)
+            metadata = json.loads(
+                (shell_extension.extension_dir() / "metadata.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+            self.assertEqual(metadata["session-modes"], ["user", "unlock-dialog"])
             enabled = gsettings.get_strv(backends.SHELL_SCHEMA, "enabled-extensions", [])
             disabled = gsettings.get_strv(backends.SHELL_SCHEMA, "disabled-extensions", [])
+            self.assertIn(shell_extension.EXTENSION_UUID, enabled)
+            self.assertNotIn(shell_extension.EXTENSION_UUID, disabled)
             self.assertIn(USER_THEME_EXTENSION, enabled)
             self.assertNotIn(USER_THEME_EXTENSION, disabled)
         else:
             self.assertFalse(shell_theme.css_path().exists())
             self.assertFalse(shell_theme.theme_root().exists())
+            self.assertFalse(shell_extension.extension_dir().exists())
             self.assertEqual(self._user_theme_name(), "")
             self.assertEqual(
                 gsettings.get_strv(backends.SHELL_SCHEMA, "enabled-extensions", []), []
@@ -628,6 +640,7 @@ class OptionsE2ETests(_E2EBase):
                         self.assertIn("theme removed", report["shell"].detail)
                         self.assertFalse(shell_theme.css_path().exists())
                         self.assertFalse(shell_theme.theme_root().exists())
+                        self.assertFalse(shell_extension.extension_dir().exists())
                         self.assertEqual(self._user_theme_name(), "OriginalTheme")
                         self.assertEqual(
                             gsettings.get_strv(backends.SHELL_SCHEMA, "enabled-extensions", []),
@@ -681,6 +694,12 @@ class OptionsE2ETests(_E2EBase):
                         self.assertIn("xdg-config/gtk-4.0", fake.filesystems)
                         self.assertEqual(fake.env.get("QT_QPA_PLATFORMTHEME"), "gtk3")
                     if toggle == "apply_shell":
+                        self.assertTrue((shell_extension.extension_dir() / "extension.js").is_file())
+                        enabled_now = gsettings.get_strv(
+                            backends.SHELL_SCHEMA, "enabled-extensions", []
+                        )
+                        self.assertIn(shell_extension.EXTENSION_UUID, enabled_now)
+                        self.assertIn(USER_THEME_EXTENSION, enabled_now)
                         self.assertFalse(
                             USER_THEME_EXTENSION
                             in gsettings.get_strv(
@@ -721,6 +740,7 @@ class OptionsE2ETests(_E2EBase):
             self.assertFalse(backends.QT_ENV_FILE.exists())
             self.assertFalse(shell_theme.css_path().exists())
             self.assertFalse(shell_theme.theme_root().exists())
+            self.assertFalse(shell_extension.extension_dir().exists())
             self.assertFalse(paths.STATE_FILE.exists())
             self.assertFalse(paths.CONFIG_FILE.exists())
             self.assertEqual(gsettings.get_string(backends.GTK_SCHEMA, "color-scheme"), "default")
@@ -769,6 +789,7 @@ class OptionsE2ETests(_E2EBase):
                 self.assertFalse(path.exists(), path)
             self.assertFalse(shell_theme.css_path().exists())
             self.assertFalse(shell_theme.theme_root().exists())
+            self.assertFalse(shell_extension.extension_dir().exists())
             self.assertEqual(self._user_theme_name(), "OriginalTheme")
             self.assertEqual(
                 gsettings.get_strv(backends.SHELL_SCHEMA, "enabled-extensions", []),
@@ -933,6 +954,7 @@ class OptionsE2ETests(_E2EBase):
         self.assertNotIn("headerbar, .titlebar", gtk_css.GTK3_CSS.read_text(encoding="utf-8"))
         self.assertFalse(backends.QT_ENV_FILE.exists())
         self.assertTrue(shell_theme.css_path().is_file())
+        self.assertTrue((shell_extension.extension_dir() / "extension.js").is_file())
         self.assertEqual(self._user_theme_name(), shell_theme.SHELL_THEME_NAME)
         self.assertEqual(gsettings.get_string(backends.GTK_SCHEMA, "color-scheme"), "prefer-dark")
         self.assertEqual(
@@ -947,6 +969,7 @@ class OptionsE2ETests(_E2EBase):
         for path in gtk_css.gtk4_targets() + gtk_css.gtk3_targets():
             self.assertFalse(path.exists(), path)
         self.assertFalse(shell_theme.css_path().exists())
+        self.assertFalse(shell_extension.extension_dir().exists())
         self.assertEqual(self._user_theme_name(), "OriginalTheme")
         self.assertEqual(
             gsettings.get_strv(backends.SHELL_SCHEMA, "enabled-extensions", []),
