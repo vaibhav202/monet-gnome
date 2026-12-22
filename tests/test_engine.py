@@ -1,0 +1,617 @@
+"""Engine, backend and reset integration tests in an isolated environment."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from tests.common import WALLPAPER, reset_environment, patch_user_systemd  # noqa: F401
+from monet_gnome import backends, colors, gsettings, gtk_css, paths, shell_theme
+from monet_gnome.config import Config, load_config
+from monet_gnome.engine import Engine, resolve_mode, uri_to_path
+from monet_gnome.matugen import MatugenError
+from monet_gnome.palette import PaletteError, build_builtin_palette
+from monet_gnome.state import State
+
+QT_SCHEMA = "org.gnome.desktop.interface"
+
+
+def _qt_info(adwaita: bool = False) -> dict:
+    return {
+        "platform_plugins": ["/usr/lib/x86_64-linux-gnu/qt6/plugins/platformthemes/libqgtk3.so"],
+        "adwaita_plugins": (
+            ["/usr/lib/x86_64-linux-gnu/qt6/plugins/styles/adwaita.so"] if adwaita else []
+        ),
+        "versions": ["Qt6"],
+    }
+
+
+class EngineFlowTests(unittest.TestCase):
+    def setUp(self) -> None:
+        reset_environment()
+        self.systemd_env, self.systemd_update = patch_user_systemd(self)
+        self.qt_patch = mock.patch.object(backends, "qt_plugin_info", return_value=_qt_info())
+        self.qt_patch.start()
+        self.addCleanup(self.qt_patch.stop)
+
+    def test_apply_builtin_writes_everything_and_preserves_originals(self) -> None:
+        config = Config(
+            engine="builtin",
+            scheme="expressive",
+            mode="dark",
+            apply_flatpak=False,
+        )
+        result = Engine().apply(config=config, save=True)
+
+        self.assertTrue(result.ok, [(r.key, r.status, r.detail) for r in result.reports])
+        self.assertEqual(result.mode, "dark")
+        self.assertEqual(result.palette.engine, "builtin")
+        self.assertEqual(result.palette.scheme, "expressive")
+        palette = result.palette
+        statuses = {report.key: report.status for report in result.reports}
+        self.assertEqual(
+            statuses,
+            {
+                "gtk4": "applied",
+                "gtk3": "applied",
+                "qt": "applied",
+                "flatpak": "skipped",
+                "shell": "applied",
+                "gdm": "skipped",
+                "accent": "applied",
+            },
+        )
+
+        # The generated Shell theme is installed for the User Themes extension.
+        self.assertTrue(shell_theme.css_path().is_file())
+        shell_css = shell_theme.css_path().read_text(encoding="utf-8")
+        self.assertIn(palette.dark["primary"], shell_css)
+        self.assertNotIn("-st-accent", shell_css)
+        self.assertEqual(
+            gsettings.get_string(
+                backends.USER_THEME_SCHEMA,
+                "name",
+                "",
+                schema_dir=backends.locate_user_theme_schema()[1],
+            ),
+            shell_theme.SHELL_THEME_NAME,
+        )
+
+        # CSS files carry exactly one Monet block.
+        for path in gtk_css.gtk4_targets() + gtk_css.gtk3_targets():
+            self.assertTrue(path.is_file(), path)
+            text = path.read_text(encoding="utf-8")
+            self.assertEqual(text.count(gtk_css.START_MARKER), 1, path)
+            self.assertEqual(text.count(gtk_css.END_MARKER), 1, path)
+
+        # Qt environment file and systemd user environment are updated.
+        env_text = backends.QT_ENV_FILE.read_text(encoding="utf-8")
+        self.assertIn("QT_QPA_PLATFORMTHEME=gtk3", env_text)
+        self.assertNotIn("QT_STYLE_OVERRIDE", env_text)
+        self.systemd_update.assert_called_with({"QT_QPA_PLATFORMTHEME": "gtk3"})
+
+        # GNOME settings follow the palette and explicit mode.
+        self.assertEqual(
+            gsettings.get_string(QT_SCHEMA, "color-scheme"), "prefer-dark"
+        )
+        self.assertEqual(
+            gsettings.get_string(QT_SCHEMA, "accent-color"), colors.nearest_accent(palette.seed)
+        )
+        self.assertEqual(gsettings.get_string(QT_SCHEMA, "gtk-theme"), "Adwaita-dark")
+
+        state = State()
+        self.assertEqual(state.data["original"]["color-scheme"], "default")
+        self.assertEqual(state.data["original"]["accent-color"], "blue")
+        self.assertEqual(state.data["original"]["gtk-theme"], "Adwaita")
+        self.assertEqual(state.data["qt"]["QT_QPA_PLATFORMTHEME"], {"original": None})
+        self.assertEqual(state.data["last"]["scheme"], "expressive")
+        self.assertEqual(state.data["last"]["engine"], "builtin")
+        self.assertEqual(state.data["last"]["mode"], "dark")
+        self.assertTrue(state.data["last"]["ok"])
+        self.assertIn(str(backends.QT_ENV_FILE), state.data["files"])
+        self.assertFalse(state.data["files"][str(backends.QT_ENV_FILE)]["existed"])
+
+        # Config was saved, while the watched "last_*" fields stay empty on disk.
+        saved = json.loads(paths.CONFIG_FILE.read_text(encoding="utf-8"))
+        self.assertEqual(saved["scheme"], "expressive")
+        self.assertEqual(saved["engine"], "builtin")
+        self.assertEqual(saved["last_seed"], "")
+        self.assertEqual(saved["last_mode"], "")
+
+        # Re-applying must not overwrite the remembered originals.
+        second = Engine().apply(config=load_config(), save=True)
+        self.assertTrue(second.ok, [(r.key, r.status, r.detail) for r in second.reports])
+        state = State()
+        self.assertEqual(state.data["original"]["color-scheme"], "default")
+        self.assertEqual(state.data["original"]["accent-color"], "blue")
+        self.assertEqual(state.data["original"]["gtk-theme"], "Adwaita")
+        for path in gtk_css.gtk4_targets() + gtk_css.gtk3_targets():
+            self.assertEqual(path.read_text(encoding="utf-8").count(gtk_css.START_MARKER), 1)
+        self.assertEqual(
+            backends.QT_ENV_FILE.read_text(encoding="utf-8").count("QT_QPA_PLATFORMTHEME=gtk3"), 1
+        )
+
+    def test_qt_style_override_when_adwaita_qt_present(self) -> None:
+        self.qt_patch.stop()
+        with mock.patch.object(backends, "qt_plugin_info", return_value=_qt_info(adwaita=True)):
+            result = Engine().apply(
+                config=Config(engine="builtin", seed="#3584e4", apply_gtk4=False, apply_gtk3=False, sync_accent=False),
+                save=True,
+            )
+        self.assertTrue(result.ok, [(r.key, r.status, r.detail) for r in result.reports])
+        env_text = backends.QT_ENV_FILE.read_text(encoding="utf-8")
+        self.assertIn("QT_QPA_PLATFORMTHEME=gtk3", env_text)
+        self.assertIn("QT_STYLE_OVERRIDE=Adwaita", env_text)
+        self.qt_patch.start()  # restore for addCleanup symmetry
+
+    def test_auto_mode_never_rewrites_color_scheme(self) -> None:
+        base = dict(
+            engine="builtin",
+            seed="#3584e4",
+            apply_gtk3=False,
+            apply_qt=False,
+            apply_flatpak=False,
+            sync_accent=False,
+        )
+        auto = Config(mode="auto", **base)
+        first = Engine().apply(config=auto, save=True)
+        self.assertTrue(first.ok, [(r.key, r.status, r.detail) for r in first.reports])
+        self.assertEqual(gsettings.get_string(QT_SCHEMA, "color-scheme"), "default")
+        self.assertNotIn("color-scheme", State().data["original"])
+        self.assertEqual(resolve_mode(auto), "light")
+        self.assertIn("light", first.reports[0].detail)
+
+        dark = Config(mode="dark", **base)
+        second = Engine().apply(config=dark, save=True)
+        self.assertTrue(second.ok)
+        self.assertEqual(second.mode, "dark")
+        self.assertEqual(gsettings.get_string(QT_SCHEMA, "color-scheme"), "prefer-dark")
+        self.assertEqual(State().data["original"]["color-scheme"], "default")
+        self.assertIn("dark", second.reports[0].detail)
+
+        # Switching back to auto restores the original color scheme.
+        third = Engine().apply(config=auto, save=True)
+        self.assertTrue(third.ok)
+        self.assertEqual(gsettings.get_string(QT_SCHEMA, "color-scheme"), "default")
+        self.assertNotIn("color-scheme", State().data["original"])
+
+        light = Config(mode="light", **base)
+        fourth = Engine().apply(config=light, save=True)
+        self.assertTrue(fourth.ok)
+        self.assertEqual(fourth.mode, "light")
+        self.assertEqual(gsettings.get_string(QT_SCHEMA, "color-scheme"), "default")
+
+    def test_disabling_backends_removes_their_changes(self) -> None:
+        config = Config(engine="builtin", seed="#ff5500", mode="dark", apply_flatpak=False)
+        first = Engine().apply(config=config, save=True)
+        self.assertTrue(first.ok, [(r.key, r.status, r.detail) for r in first.reports])
+        self.assertEqual(gsettings.get_string(QT_SCHEMA, "accent-color"), "orange")
+
+        config.apply_gtk4 = False
+        config.apply_gtk3 = False
+        config.apply_qt = False
+        config.apply_shell = False
+        config.sync_accent = False
+        second = Engine().apply(config=config, save=True)
+        self.assertTrue(second.ok, [(r.key, r.status, r.detail) for r in second.reports])
+        statuses = {report.key: report.status for report in second.reports}
+        self.assertEqual(
+            statuses,
+            {
+                "gtk4": "skipped",
+                "gtk3": "skipped",
+                "qt": "skipped",
+                "flatpak": "skipped",
+                "shell": "skipped",
+                "gdm": "skipped",
+                "accent": "skipped",
+            },
+        )
+        details = {report.key: report.detail for report in second.reports}
+        self.assertIn("removed", details["gtk4"])
+        self.assertIn("restored", details["gtk3"])
+        self.assertIn("removed", details["qt"])
+        self.assertIn("removed", details["shell"])
+        self.assertIn("restored", details["shell"])
+        self.assertIn("restored", details["accent"])
+
+        for path in gtk_css.gtk4_targets() + gtk_css.gtk3_targets():
+            self.assertFalse(path.exists(), path)
+        self.assertFalse(backends.QT_ENV_FILE.exists())
+        self.assertFalse(shell_theme.css_path().exists())
+        self.assertFalse(shell_theme.theme_root().exists())
+        self.assertEqual(gsettings.get_string(QT_SCHEMA, "gtk-theme"), "Adwaita")
+        self.assertEqual(gsettings.get_string(QT_SCHEMA, "accent-color"), "blue")
+        schema_dir = backends.locate_user_theme_schema()[1]
+        self.assertEqual(
+            gsettings.get_string(backends.USER_THEME_SCHEMA, "name", "", schema_dir), ""
+        )
+        self.assertEqual(
+            gsettings.get_strv(backends.SHELL_SCHEMA, "enabled-extensions", []), []
+        )
+
+        state = State()
+        # The explicit dark mode still records color-scheme; app overrides are gone.
+        self.assertEqual(state.data["original"], {"color-scheme": "default"})
+        self.assertEqual(state.data["qt"], {})
+        self.assertEqual(state.data["files"], {})
+        self.assertEqual(gsettings.get_string(QT_SCHEMA, "color-scheme"), "prefer-dark")
+        # No pending gtk-theme original remains to be restored later.
+        self.systemd_update.assert_called_with({"QT_QPA_PLATFORMTHEME": None})
+
+        # A third apply stays a quiet no-op for disabled backends.
+        third = Engine().apply(config=config, save=True)
+        self.assertTrue(third.ok)
+        self.assertNotIn("removed", {r.detail for r in third.reports})
+
+    def test_reset_restores_user_files_and_originals(self) -> None:
+        # Pre-existing user customisations that Monet must preserve.
+        user_gtk4 = "/* my custom gtk4 css */\nwindow { color: pink; }\n"
+        user_gtk3 = "/* my custom gtk3 css */\nbutton { padding: 2px; }\n"
+        user_env = "# my own environment\nMY_VAR=1\n"
+        for path, content in (
+            (gtk_css.GTK4_CSS, user_gtk4),
+            (gtk_css.GTK3_CSS, user_gtk3),
+            (backends.QT_ENV_FILE, user_env),
+        ):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
+
+        config = Config(engine="builtin", scheme="rainbow", mode="dark", seed="#e62d42",
+                        apply_flatpak=False, modern_gtk3=False)
+        result = Engine().apply(config=config, save=True)
+        self.assertTrue(result.ok, [(r.key, r.status, r.detail) for r in result.reports])
+
+        # During apply, user CSS is kept ahead of the Monet block.
+        applied_gtk4 = gtk_css.GTK4_CSS.read_text(encoding="utf-8")
+        self.assertTrue(applied_gtk4.startswith(user_gtk4))
+        self.assertIn(gtk_css.START_MARKER, applied_gtk4)
+        self.assertTrue(gtk_css.GTK3_CSS.read_text(encoding="utf-8").startswith(user_gtk3))
+        # Both theme-variant files are written so whichever GTK loads carries
+        # the active palette.
+        for path in (gtk_css.GTK4_DARK_CSS, gtk_css.GTK3_DARK_CSS):
+            self.assertTrue(gtk_css.has_css_block(path), path)
+        self.assertIn("mode: dark", gtk_css.GTK4_DARK_CSS.read_text(encoding="utf-8"))
+        self.assertFalse(user_gtk3 in gtk_css.GTK3_DARK_CSS.read_text(encoding="utf-8"))
+
+        reset = Engine().reset()
+        self.assertTrue(reset.ok, [(r.key, r.status, r.detail) for r in reset.reports])
+
+        self.assertEqual(gtk_css.GTK4_CSS.read_text(encoding="utf-8"), user_gtk4)
+        self.assertEqual(gtk_css.GTK3_CSS.read_text(encoding="utf-8"), user_gtk3)
+        self.assertFalse(gtk_css.GTK4_DARK_CSS.exists())
+        self.assertFalse(gtk_css.GTK3_DARK_CSS.exists())
+        self.assertEqual(backends.QT_ENV_FILE.read_text(encoding="utf-8"), user_env)
+        self.assertFalse(shell_theme.css_path().exists())
+        self.assertFalse(shell_theme.theme_root().exists())
+        schema_dir = backends.locate_user_theme_schema()[1]
+        self.assertEqual(
+            gsettings.get_string(backends.USER_THEME_SCHEMA, "name", "", schema_dir), ""
+        )
+        self.assertEqual(
+            gsettings.get_strv(backends.SHELL_SCHEMA, "enabled-extensions", []), []
+        )
+        self.assertEqual(gsettings.get_string(QT_SCHEMA, "color-scheme"), "default")
+        self.assertEqual(gsettings.get_string(QT_SCHEMA, "gtk-theme"), "Adwaita")
+        self.assertEqual(gsettings.get_string(QT_SCHEMA, "accent-color"), "blue")
+
+        state = State()
+        self.assertEqual(state.data["original"], {})
+        self.assertEqual(state.data["files"], {})
+        self.assertEqual(state.data["qt"], {})
+        self.assertTrue(state.data["last"]["reset"])
+        # Preferences are kept, not wiped.
+        self.assertEqual(load_config().scheme, "rainbow")
+
+    def test_dry_run_changes_nothing(self) -> None:
+        config = Config(engine="builtin", seed="#ff5500", mode="dark", apply_flatpak=False)
+        result = Engine().apply(config=config, dry_run=True)
+        self.assertTrue(result.ok, [(r.key, r.status, r.detail) for r in result.reports])
+        for path in gtk_css.gtk4_targets() + gtk_css.gtk3_targets():
+            self.assertFalse(path.exists(), path)
+        self.assertFalse(backends.QT_ENV_FILE.exists())
+        self.assertFalse(shell_theme.css_path().exists())
+        self.assertFalse(paths.STATE_FILE.exists())
+        self.assertEqual(gsettings.get_string(QT_SCHEMA, "color-scheme"), "default")
+        self.assertEqual(gsettings.get_string(QT_SCHEMA, "accent-color"), "blue")
+        self.assertIn("dry run", {r.detail for r in result.reports if r.key == "gtk4"}.pop())
+
+    def test_apply_auto_palette_from_wallpaper(self) -> None:
+        config = Config(engine="builtin", mode="light", apply_gtk3=False, apply_qt=False,
+                        apply_flatpak=False, sync_accent=False)
+        result = Engine().apply(config=config, save=True)
+        self.assertTrue(result.ok, [(r.key, r.status, r.detail) for r in result.reports])
+        palette = result.palette
+        self.assertIsNotNone(palette)
+        self.assertEqual(palette.engine, "builtin")
+        self.assertGreaterEqual(len(palette.source_colors), 2)
+        self.assertIn(palette.seed, palette.source_colors)
+        self.assertEqual(palette.source_index, 0)
+        css = gtk_css.GTK4_CSS.read_text(encoding="utf-8")
+        self.assertIn(f"@define-color accent_bg_color {palette.light['primary']};", css)
+        self.assertFalse(gtk_css.GTK3_CSS.exists())
+        self.assertEqual(gsettings.get_string(QT_SCHEMA, "color-scheme"), "default")
+
+
+class PaletteSelectionTests(unittest.TestCase):
+    def setUp(self) -> None:
+        reset_environment()
+
+    def test_custom_seed_and_source_index(self) -> None:
+        config = Config(engine="builtin", seed="#ff5500", mode="dark", source_index=2)
+        engine = Engine()
+        palette = engine.build_palette(config, "dark")
+        self.assertEqual(palette.seed, "#ff5500")
+        self.assertEqual(palette.source_colors, ["#ff5500"])
+        self.assertEqual(palette.source_index, 0)
+
+        auto = Config(engine="builtin", mode="dark", source_index=1)
+        engine._wallpaper_for = lambda cfg, mode: WALLPAPER  # type: ignore[method-assign]
+        palette = engine.build_palette(auto, "dark")
+        self.assertEqual(palette.source_index, 1)
+        self.assertEqual(palette.seed, palette.source_colors[1])
+        # An out-of-range index is clamped instead of crashing.
+        auto.source_index = 99
+        clamped = engine.build_palette(auto, "dark")
+        self.assertEqual(clamped.source_index, len(clamped.source_colors) - 1)
+
+    def test_missing_matugen_falls_back_with_warning(self) -> None:
+        class Missing:
+            available = False
+            version = None
+            binary = None
+
+        with mock.patch("monet_gnome.engine._get_matugen", return_value=Missing()):
+            warnings: list[str] = []
+            config = Config(engine="auto", seed="#ff5500", mode="light")
+            palette = Engine().build_palette(config, "light", warnings=warnings)
+            self.assertEqual(palette.engine, "builtin")
+            self.assertTrue(any("not found" in warning for warning in warnings), warnings)
+
+            config.engine = "matugen"
+            with self.assertRaises(PaletteError):
+                Engine().build_palette(config, "light")
+
+            config.engine = "builtin"
+            warnings.clear()
+            palette = Engine().build_palette(config, "light", warnings=warnings)
+            self.assertEqual(palette.engine, "builtin")
+            self.assertEqual(warnings, [])
+
+    def test_failing_matugen_falls_back_or_errors(self) -> None:
+        class Failing:
+            available = True
+            version = "test"
+            binary = Path("/nonexistent/matugen")
+
+            def source_colors(self, _wallpaper):
+                raise MatugenError("source extraction exploded")
+
+            def generate(self, **_kwargs):
+                raise MatugenError("generation exploded")
+
+        with mock.patch("monet_gnome.engine._get_matugen", return_value=Failing()):
+            config = Config(engine="auto", mode="dark")
+            warnings: list[str] = []
+            palette = Engine().build_palette(config, "dark", warnings=warnings)
+            self.assertEqual(palette.engine, "builtin")
+            self.assertTrue(any("generation exploded" in warning for warning in warnings), warnings)
+
+            with self.assertRaises(PaletteError):
+                Engine().build_palette(config, "dark", strict_engine=True)
+            config.engine = "matugen"
+            with self.assertRaises(PaletteError):
+                Engine().build_palette(config, "dark")
+
+    def test_wallpaper_setting_resolution(self) -> None:
+        self.assertEqual(uri_to_path("file:///tmp/a%20b.png"), Path("/tmp/a b.png"))
+        self.assertIsNone(uri_to_path("https://example.com/wall.jpg"))
+        uri = WALLPAPER.as_uri()
+        gsettings.set_string("org.gnome.desktop.background", "picture-uri", uri)
+        gsettings.set_string("org.gnome.desktop.background", "picture-uri-dark", uri)
+        config = Config()
+        self.assertEqual(Engine().wallpaper_for(config, "light"), WALLPAPER)
+        self.assertEqual(Engine().wallpaper_for(config, "dark"), WALLPAPER)
+        # An explicit config wallpaper overrides the GNOME setting.
+        config.wallpaper = str(paths.CONFIG_DIR / "missing.png")
+        self.assertEqual(Engine().wallpaper_for(config, "light"), WALLPAPER)
+
+
+class FailingRun:
+    def __init__(self, returncode: int = 0, stdout: str = "", stderr: str = ""):
+        self.returncode = returncode
+        self.stdout = stdout
+        self.stderr = stderr
+
+
+class FakeFlatpak:
+    """In-memory fake of the flatpak CLI used by FlatpakBackend."""
+
+    def __init__(self, filesystems: list[str] | None = None, env: dict[str, str] | None = None):
+        self.filesystems = list(filesystems or [])
+        self.env = dict(env or {})
+        self.calls: list[list[str]] = []
+        self.fail = False
+
+    def show(self) -> str:
+        lines = ["[Context]", f"filesystems={';'.join(self.filesystems)};", "", "[Environment]"]
+        lines.extend(f"{key}={value}" for key, value in self.env.items())
+        return "\n".join(lines) + "\n"
+
+    def run(self, arguments, **_kwargs):
+        arguments = list(arguments)
+        self.calls.append(arguments)
+        if "--show" in arguments:
+            return FailingRun(0, stdout=self.show())
+        if self.fail:
+            return FailingRun(1, stderr="error: boom\n")
+        for argument in arguments[3:]:
+            if argument.startswith("--filesystem="):
+                value = argument.split("=", 1)[1].removesuffix(":ro")
+                if value not in self.filesystems:
+                    self.filesystems.append(value)
+            elif argument.startswith("--nofilesystem="):
+                value = argument.split("=", 1)[1]
+                self.filesystems = [item for item in self.filesystems if value not in item]
+            elif argument.startswith("--env="):
+                key, value = argument.split("=", 1)[1].split("=", 1)
+                self.env[key] = value
+            elif argument.startswith("--unset-env="):
+                self.env.pop(argument.split("=", 1)[1], None)
+        return FailingRun(0)
+
+
+class FlatpakBackendTests(unittest.TestCase):
+    def setUp(self) -> None:
+        reset_environment()
+        self.palette = build_builtin_palette("#3584e4", "tonal-spot")
+
+    def _context(self, state: State, apply_flatpak: bool = True, dry_run: bool = False):
+        return backends.ApplyContext(
+            palette=self.palette,
+            mode="dark",
+            config=Config(apply_flatpak=apply_flatpak),
+            state=state,
+            dry_run=dry_run,
+        )
+
+    def test_apply_and_reset_roundtrip(self) -> None:
+        fake = FakeFlatpak(filesystems=["home"], env={"QT_QPA_PLATFORMTHEME": "gtk2", "KEEP": "me"})
+        backend = backends.FlatpakBackend()
+        state = State()
+        with mock.patch.object(backends, "_flatpak_installed", return_value=True), \
+                mock.patch.object(backends, "run", side_effect=fake.run):
+            report = backend.apply(self._context(state))
+            self.assertEqual(report.status, "applied", report.detail)
+            self.assertEqual(fake.filesystems, ["home", "xdg-config/gtk-3.0", "xdg-config/gtk-4.0"])
+            self.assertEqual(fake.env["QT_QPA_PLATFORMTHEME"], "gtk3")
+            self.assertEqual(fake.env["KEEP"], "me")
+            # Snapshot of the pre-Monet state was saved.
+            self.assertEqual(
+                State().data["flatpak"],
+                {"filesystems": ["home"], "env": {"QT_QPA_PLATFORMTHEME": "gtk2", "KEEP": "me"}},
+            )
+
+            reset = backend.reset(state)
+            self.assertEqual(reset.status, "applied", reset.detail)
+            self.assertEqual(fake.filesystems, ["home"])
+            # The previous env value is restored.
+            self.assertEqual(fake.env["QT_QPA_PLATFORMTHEME"], "gtk2")
+            self.assertEqual(fake.env["KEEP"], "me")
+            self.assertEqual(State().data["flatpak"], {})
+
+    def test_reset_unsets_env_when_absent_before(self) -> None:
+        fake = FakeFlatpak()
+        backend = backends.FlatpakBackend()
+        state = State()
+        with mock.patch.object(backends, "_flatpak_installed", return_value=True), \
+                mock.patch.object(backends, "run", side_effect=fake.run):
+            backend.apply(self._context(state))
+            self.assertEqual(fake.env.get("QT_QPA_PLATFORMTHEME"), "gtk3")
+            backend.reset(state)
+            self.assertNotIn("QT_QPA_PLATFORMTHEME", fake.env)
+            self.assertEqual(fake.filesystems, [])
+            reset_commands = [call for call in fake.calls if "--nofilesystem=xdg-config/gtk-3.0" in call]
+            self.assertEqual(len(reset_commands), 1)
+            self.assertIn("--unset-env=QT_QPA_PLATFORMTHEME", reset_commands[0])
+
+    def test_disabling_flatpak_removes_overrides(self) -> None:
+        fake = FakeFlatpak(env={"KEEP": "me"})
+        backend = backends.FlatpakBackend()
+        state = State()
+        with mock.patch.object(backends, "_flatpak_installed", return_value=True), \
+                mock.patch.object(backends, "run", side_effect=fake.run):
+            backend.apply(self._context(state))
+            report = backend.apply(self._context(state, apply_flatpak=False))
+            self.assertEqual(report.status, "skipped")
+            self.assertIn("removed", report.detail)
+            self.assertEqual(fake.env, {"KEEP": "me"})
+            self.assertEqual(fake.filesystems, [])
+            self.assertEqual(State().data["flatpak"], {})
+
+    def test_unavailable_and_failure_are_reported(self) -> None:
+        backend = backends.FlatpakBackend()
+        state = State()
+        with mock.patch.object(backends, "_flatpak_installed", return_value=False):
+            self.assertFalse(backend.available()[0])
+            report = backend.apply(self._context(state))
+            self.assertEqual(report.status, "unavailable")
+            reset = backend.reset(state)
+            self.assertEqual(reset.status, "skipped")
+
+        fake = FakeFlatpak()
+        fake.fail = True
+        with mock.patch.object(backends, "_flatpak_installed", return_value=True), \
+                mock.patch.object(backends, "run", side_effect=fake.run):
+            report = backend.apply(self._context(state))
+            self.assertEqual(report.status, "error")
+            self.assertIn("boom", report.detail)
+
+    def test_dry_run_does_not_call_flatpak(self) -> None:
+        fake = FakeFlatpak()
+        backend = backends.FlatpakBackend()
+        state = State()
+        with mock.patch.object(backends, "_flatpak_installed", return_value=True), \
+                mock.patch.object(backends, "run", side_effect=fake.run):
+            report = backend.apply(self._context(state, dry_run=True))
+            self.assertEqual(report.status, "applied")
+            self.assertIn("dry run", report.detail)
+            self.assertEqual(fake.calls, [])
+            self.assertEqual(State().data["flatpak"], {})
+
+
+class Gtk3ThemeChoiceTests(unittest.TestCase):
+    def test_choose_gtk3_theme(self) -> None:
+        available = {"Adwaita", "Adwaita-dark", "adw-gtk3", "adw-gtk3-dark"}
+        with mock.patch.object(backends, "_theme_exists", side_effect=lambda name: name in available):
+            self.assertEqual(backends.choose_gtk3_theme("Adwaita", "dark"), "Adwaita-dark")
+            self.assertEqual(backends.choose_gtk3_theme("Adwaita-dark", "light"), "Adwaita")
+            self.assertEqual(backends.choose_gtk3_theme("adw-gtk3", "dark"), "adw-gtk3-dark")
+            self.assertEqual(backends.choose_gtk3_theme("adw-gtk3-dark", "light"), "adw-gtk3")
+            self.assertEqual(backends.choose_gtk3_theme("Unknown", "light"), "Adwaita")
+            self.assertEqual(backends.choose_gtk3_theme("Unknown", "dark"), "Adwaita-dark")
+            self.assertEqual(backends.choose_gtk3_theme("", "light"), "Adwaita")
+
+
+class QtBackendTests(unittest.TestCase):
+    def setUp(self) -> None:
+        reset_environment()
+        self.palette = build_builtin_palette("#a2c630", "tonal-spot")
+        self.systemd_env, self.systemd_update = patch_user_systemd(self)
+
+    def test_apply_and_reset_qt_environment(self) -> None:
+        state = State()
+        backend = backends.QtBackend()
+        context = backends.ApplyContext(
+            palette=self.palette, mode="dark", config=Config(apply_qt=True), state=state
+        )
+        with mock.patch.object(backends, "qt_plugin_info", return_value=_qt_info()):
+            report = backend.apply(context)
+            self.assertEqual(report.status, "applied", report.detail)
+            self.assertIn("QT_QPA_PLATFORMTHEME=gtk3", backends.QT_ENV_FILE.read_text(encoding="utf-8"))
+            self.assertEqual(State().data["qt"], {"QT_QPA_PLATFORMTHEME": {"original": None}})
+
+            reset = backend.reset(state)
+            self.assertEqual(reset.status, "applied")
+            self.assertFalse(backends.QT_ENV_FILE.exists())
+            self.assertEqual(State().data["qt"], {})
+            self.systemd_update.assert_any_call({"QT_QPA_PLATFORMTHEME": None})
+
+    def test_missing_plugins_reported_as_unavailable(self) -> None:
+        state = State()
+        backend = backends.QtBackend()
+        with mock.patch.object(backends, "qt_plugin_info", return_value={"platform_plugins": [], "adwaita_plugins": [], "versions": []}):
+            self.assertFalse(backend.available()[0])
+            context = backends.ApplyContext(
+                palette=self.palette, mode="dark", config=Config(apply_qt=True), state=state
+            )
+            report = backend.apply(context)
+            self.assertEqual(report.status, "unavailable")
+            self.assertFalse(backends.QT_ENV_FILE.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
