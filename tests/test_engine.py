@@ -57,6 +57,8 @@ class EngineFlowTests(unittest.TestCase):
             {
                 "gtk4": "applied",
                 "gtk3": "applied",
+                "ptyxis": "applied",
+                "zed": "applied",
                 "qt": "applied",
                 "flatpak": "skipped",
                 "shell": "applied",
@@ -192,6 +194,8 @@ class EngineFlowTests(unittest.TestCase):
 
         config.apply_gtk4 = False
         config.apply_gtk3 = False
+        config.apply_ptyxis = False
+        config.apply_zed = False
         config.apply_qt = False
         config.apply_shell = False
         config.sync_accent = False
@@ -203,6 +207,8 @@ class EngineFlowTests(unittest.TestCase):
             {
                 "gtk4": "skipped",
                 "gtk3": "skipped",
+                "ptyxis": "skipped",
+                "zed": "skipped",
                 "qt": "skipped",
                 "flatpak": "skipped",
                 "shell": "skipped",
@@ -213,6 +219,8 @@ class EngineFlowTests(unittest.TestCase):
         details = {report.key: report.detail for report in second.reports}
         self.assertIn("removed", details["gtk4"])
         self.assertIn("restored", details["gtk3"])
+        self.assertIn("removed", details["ptyxis"].lower())
+        self.assertIn("removed", details["zed"].lower())
         self.assertIn("removed", details["qt"])
         self.assertIn("removed", details["shell"])
         self.assertIn("restored", details["shell"])
@@ -220,6 +228,9 @@ class EngineFlowTests(unittest.TestCase):
 
         for path in gtk_css.gtk4_targets() + gtk_css.gtk3_targets():
             self.assertFalse(path.exists(), path)
+        self.assertFalse(backends.ptyxis.palette_path().exists())
+        self.assertFalse(backends.zed.theme_path().exists())
+        self.assertFalse(backends.zed.settings_path().exists())
         self.assertFalse(backends.QT_ENV_FILE.exists())
         self.assertFalse(shell_theme.css_path().exists())
         self.assertFalse(shell_theme.theme_root().exists())
@@ -285,6 +296,9 @@ class EngineFlowTests(unittest.TestCase):
         self.assertFalse(gtk_css.GTK4_DARK_CSS.exists())
         self.assertFalse(gtk_css.GTK3_DARK_CSS.exists())
         self.assertEqual(backends.QT_ENV_FILE.read_text(encoding="utf-8"), user_env)
+        self.assertFalse(backends.ptyxis.palette_path().exists())
+        self.assertFalse(backends.zed.theme_path().exists())
+        self.assertFalse(backends.zed.settings_path().exists())
         self.assertFalse(shell_theme.css_path().exists())
         self.assertFalse(shell_theme.theme_root().exists())
         schema_dir = backends.locate_user_theme_schema()[1]
@@ -312,6 +326,9 @@ class EngineFlowTests(unittest.TestCase):
         self.assertTrue(result.ok, [(r.key, r.status, r.detail) for r in result.reports])
         for path in gtk_css.gtk4_targets() + gtk_css.gtk3_targets():
             self.assertFalse(path.exists(), path)
+        self.assertFalse(backends.ptyxis.palette_path().exists())
+        self.assertFalse(backends.zed.theme_path().exists())
+        self.assertFalse(backends.zed.settings_path().exists())
         self.assertFalse(backends.QT_ENV_FILE.exists())
         self.assertFalse(shell_theme.css_path().exists())
         self.assertFalse(paths.STATE_FILE.exists())
