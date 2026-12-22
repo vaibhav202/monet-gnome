@@ -193,16 +193,28 @@ def remove_property(text: str, key: str) -> tuple[str, bool]:
     if property_tokens is None:
         return text, False
     key_index, _value_start, value_end, value_end_index = property_tokens
-    cuts: list[tuple[int, int]] = [(tokens[key_index][1], value_end)]
+    key_start = tokens[key_index][1]
     following = value_end_index + 1
     if following < len(tokens) and tokens[following][0] == ",":
-        cuts.append((tokens[following][1], tokens[following][2]))
-    elif key_index > 0 and tokens[key_index - 1][0] == ",":
-        cuts.append((tokens[key_index - 1][1], tokens[key_index - 1][2]))
-    updated = text
-    for start, end in sorted(cuts, reverse=True):
-        updated = updated[:start] + updated[end:]
-    return updated, True
+        property_end = tokens[following][2]
+    else:
+        property_end = value_end
+
+    line_start = text.rfind("\n", 0, key_start) + 1
+    line_end = text.find("\n", property_end)
+    standalone = text[line_start:key_start].strip() == ""
+    after = (
+        text[property_end:]
+        if line_end < 0
+        else text[property_end:line_end]
+    )
+    if standalone and after.strip() == "":
+        start = line_start
+        end = line_end + 1 if line_end >= 0 else len(text)
+    else:
+        start = key_start
+        end = property_end
+    return text[:start] + text[end:], True
 
 
 __all__ = ["parse_jsonc", "remove_property", "set_property"]
