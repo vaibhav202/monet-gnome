@@ -2,9 +2,10 @@
 
 Monet is a native Material You ("monet") theming app for GNOME. It builds a full
 Material color palette from your wallpaper and colors **GTK4/libadwaita, GTK3,
-Qt, Flatpak apps, the GNOME Shell and optionally the GDM login screen** to
-match — with a clean libadwaita control center, a background engine that
-re-themes automatically, and a one-step reset back to your original look.
+Qt, Flatpak apps, Ptyxis, Zed, VS Code, Firefox, the GNOME Shell and optionally
+the GDM login screen** to match — with a clean libadwaita control center, a
+background engine that re-themes automatically, and a one-step reset back to
+your original look.
 
 - **Native GTK4 / libadwaita app**, not a patched Mutter or a large Shell
   extension. GNOME Shell theming is delivered as a generated user theme loaded
@@ -32,14 +33,20 @@ re-themes automatically, and a one-step reset back to your original look.
   or "Use wallpaper", source-color chips extracted from the wallpaper, engine
   choice, and a matugen contrast slider (−1 to 1).
 - **Per-backend switches** — GTK4, GTK3, modern GTK3 tweaks, Qt, Flatpak,
-  GNOME Shell, GDM login screen, GNOME accent sync and automatic re-theming.
-  All edits save immediately.
+  Ptyxis, Zed, VS Code, Firefox, GNOME Shell, GDM login screen, GNOME accent
+  sync and automatic re-theming. All edits save immediately.
+- **Portable app theming** — Ptyxis palettes, Zed and VS Code theme files and
+  Firefox user Chrome/Content CSS are generated from the same canonical
+  light/dark Material tokens as the rest of the desktop, using each app's
+  native format and preserving existing user settings.
 - **Status panel** — shows exactly what the last Apply did for each backend.
 - **Non-destructive** — CSS is inserted as marked blocks and your own CSS and
-  existing Qt environment files are preserved. The Shell theme is a separate
-  user theme, so Monet's extension and your previous Shell extension lists are
-  restored on reset. Reset removes only Monet's changes and restores the
-  original GSettings.
+  existing Qt environment files are preserved. App settings are edited in
+  place (comments and trailing commas in JSONC survive), backups of replaced
+  files are kept, and only the changes Monet made are restored on reset. The
+  Shell theme is a separate user theme, so Monet's extension and your previous
+  Shell extension lists are restored on reset. Reset removes only Monet's
+  changes and restores the original GSettings.
 - **Auto re-theming** — an optional `systemd --user` service watches wallpaper
   changes, dark-mode changes, the wallpaper file and saved preferences, then
   re-applies with a short debounce. When GDM login-screen theming is enabled,
@@ -71,6 +78,11 @@ re-themes automatically, and a one-step reset back to your original look.
   `qt5-gtk-platformtheme`; `adwaita-qt6` for the Adwaita widget style).
 - Optional: Flatpak, and a working `systemctl --user` session for the daemon
   and live Qt environment updates.
+- Optional app theming: Ptyxis, Zed, VS Code (including Insiders/Code - OSS/
+  VSCodium, and Flatpak or Snap installs) and Firefox (native, Flatpak or
+  Snap). Each backend is detected automatically and reported as unavailable
+  when the app is not installed; Firefox profiles are found once Firefox has
+  created one.
 - Optional **GDM login-screen theming**: GDM (`gdm3`), its dconf setup
   (`/usr/share/gdm/dconf`), `pkexec`/polkit for the one-time administrator
   authorization, and systemd for automatic later updates. Without GDM the
@@ -178,9 +190,9 @@ The window has a live preview at the top and four preference groups:
      matugen, or Built-in OKLCH.
    - **Extra contrast**: matugen's contrast adjustment from −1 to 1.
 3. **Apply to** — switches for GTK4/libadwaita, GTK3, modern GTK3 tweaks, Qt,
-   Flatpak, GNOME Shell, GDM login screen, GNOME accent sync and automatic
-   re-theming. Unavailable backends are shown disabled with the reason and the
-   command needed to enable them.
+   Flatpak, Ptyxis, Zed, VS Code, Firefox, GNOME Shell, GDM login screen,
+   GNOME accent sync and automatic re-theming. Unavailable backends are shown
+   disabled with the reason and the command needed to enable them.
 4. **Status** and **Original look** — status of every backend after the last
    apply, plus a destructive **Reset…** button that restores your original
    desktop after confirmation.
@@ -188,9 +200,10 @@ The window has a live preview at the top and four preference groups:
 Preference changes are saved immediately and refresh the preview; press
 **Apply** (or `Ctrl+Enter`) to theme the desktop. `F5` or **Reload Wallpaper
 Colors** in the menu re-reads the wallpaper. **Reset** removes Monet's CSS,
-Shell theme, Shell extension and optional GDM login theme, and restores GNOME
-accent/theme/color-scheme, the Shell extension lists, User Themes settings and
-the Qt environment.
+app themes and generated palettes, Shell theme, Shell extension and optional
+GDM login theme, and restores GNOME accent/theme/color-scheme, Ptyxis profile
+palettes, Zed and VS Code settings, the Shell extension lists, User Themes
+settings and the Qt environment.
 
 ---
 
@@ -204,6 +217,7 @@ monet-gnome apply --seed '#ff5500' --engine builtin
 monet-gnome apply --source-index 1 --contrast 0.3
 monet-gnome apply --wallpaper ~/Pictures/wall.jpg
 monet-gnome apply --no-apply-qt --no-apply-flatpak
+monet-gnome apply --no-apply-vscode --no-apply-firefox
 monet-gnome apply --no-apply-shell
 monet-gnome apply --apply-gdm       # theme GDM too (asks for admin approval once)
 monet-gnome apply --json
@@ -309,6 +323,60 @@ Flatpak apps read the shared GTK CSS when their process starts, so a running
 Flatpak app keeps its previous palette until it is fully restarted (closing
 its last window is not always enough for tray/background apps). Monet lists
 running Flatpak apps in its apply warnings so you know which ones to restart.
+
+### App theming: Ptyxis, Zed, VS Code and Firefox
+
+All app backends consume the same canonical light/dark `ThemeDocument` that
+drives Monet's GTK, Qt and Shell themes. It contains normalized Material roles
+plus semantic UI, ANSI terminal and syntax tokens, and works identically with
+matugen and the built-in OKLCH engine. Each integration writes native files
+that the app reads at runtime (no per-app Python code generation at launch).
+
+**Ptyxis** — Monet writes `Monet.palette` to
+`~/.local/share/org.gnome.Ptyxis/palettes/` with foreground, background,
+titlebar, cursor and all 16 ANSI colors for light and dark modes. Every Ptyxis
+profile found through `default-profile-uuid` and `profile-uuids` is switched to
+the Monet palette; the previous palette id is remembered per profile UUID and
+restored on reset or when the switch is turned off. An existing palette file
+is backed up first. If Ptyxis has not created a profile yet, the palette is
+still written and a warning asks you to launch Ptyxis once and apply again.
+
+**Zed** — Monet generates a complete native theme family at
+`~/.config/zed/themes/monet.json` (Monet Light/Monet Dark, all styling keys,
+syntax tokens, ANSI and player colors) and selects it in
+`~/.config/zed/settings.json` with a system-mode light/dark theme object.
+Settings are edited as JSONC, preserving comments, trailing commas and unknown
+keys. Invalid or non-object settings are left untouched with a warning. Reset
+restores only the `theme` key (keeping any later edits) and removes or
+restores the generated theme file.
+
+**VS Code** — Monet writes a theme-only user extension under the detected
+extensions directory (for example
+`~/.vscode/extensions/monet-gnome.monet-theme-1.0.0/`) containing
+`package.json`, `themes/monet-dark.json` and `themes/monet-light.json`. Each
+theme maps Material UI roles, ANSI terminal colors and TextMate syntax tokens
+to VS Code's native color theme format. In `settings.json`, Monet selects
+`Monet Dark` or `Monet Light` for the active mode and disables automatic color
+scheme detection, preserving JSONC comments, trailing commas and unrelated
+settings. Native, Flatpak, Snap, Insiders, Code - OSS and VSCodium installs are
+detected. Invalid settings are left untouched with a warning; reset restores
+the two keys, keeps later user edits, and removes or restores the generated
+extension files.
+
+**Firefox** — Firefox profiles are discovered from `profiles.ini` under native,
+Flatpak and Snap profile roots. Monet generates
+`chrome/monet-theme.css` (browser chrome and toolbar variables) and
+`chrome/monet-newtab.css` (native `about:newtab` and `about:home` variables),
+prepends a marked `@import` block to `userChrome.css` and `userContent.css`
+(where `@import` rules must appear first), and appends a marked
+`user_pref("toolkit.legacyUserProfileCustomizations.stylesheets", true);`
+block to `user.js`. Both light and dark palettes are included and switch via
+`prefers-color-scheme`. Existing user CSS/prefs are preserved; reset removes
+the marked blocks, deletes files Monet created, removes generated stylesheets
+or restores prior backups, and restores the previous profile state. If no
+profile exists, apply warns you to launch Firefox once first. Firefox's internal
+chrome/new-tab CSS variable names are best-effort and can change between
+releases; restart Firefox after applying.
 
 ### GNOME Shell
 
@@ -470,6 +538,10 @@ Preferences live in `~/.config/monet-gnome/config.json`:
 | `modern_gtk3` | `true` | add rounded/modern GTK3 tweaks |
 | `apply_qt` | `true` | set Qt GTK platform theme environment |
 | `apply_flatpak` | `false` | share GTK config and Qt env with Flatpak |
+| `apply_ptyxis` | `true` | write the Monet ANSI palette and select it in Ptyxis profiles |
+| `apply_zed` | `true` | generate the Zed Monet theme family and select it in settings |
+| `apply_vscode` | `true` | generate a VS Code theme extension and select it in settings |
+| `apply_firefox` | `true` | generate Firefox userChrome/new-tab CSS and enable user stylesheets |
 | `apply_shell` | `true` | generate and enable the GNOME Shell user theme |
 | `apply_gdm` | `false` | theme the GDM login screen via the privileged helper |
 | `sync_accent` | `true` | set GNOME accent to the nearest preset |
@@ -478,8 +550,10 @@ Preferences live in `~/.config/monet-gnome/config.json`:
 Monet stores state in `~/.local/state/monet-gnome/`:
 
 - `state.json` — original GSettings values (including accent, color scheme,
-  GTK theme, User Themes name and Shell extension lists), Qt/Flatpak snapshots,
-  the GDM install record, file list and the last apply summary.
+  GTK theme, User Themes name and Shell extension lists), Ptyxis profile
+  palettes, Zed/VS Code settings records, Firefox profile markers,
+  Qt/Flatpak snapshots, the GDM install record, file list and the last apply
+  summary.
 - `backup/` — backups of files it modified (such as an existing Qt env file or
   an existing user theme stylesheet or Shell extension file).
 - `matugen.toml` and `matugen-xdg/` — isolated matugen configuration.
@@ -499,11 +573,15 @@ monet-gnome reset
 
 Reset removes every Monet CSS block (preserving the rest of your CSS),
 deletes the generated GNOME Shell user theme and Monet's Shell extension,
-removes the optional GDM login-screen theme and helper, restores the original
-GNOME accent color, `gtk-theme`, `color-scheme`, the User Themes name and
-Shell extension lists, restores the Qt environment file and unsets/reverts the
-environment variables, reverts Flatpak overrides, and clears its stored
-originals. Your saved preferences in `config.json` are kept.
+removes the optional GDM login-screen theme and helper, restores the Monet
+Ptyxis profile palettes and removes the generated palette, restores Zed and
+VS Code settings (keeping later user edits) and removes or restores generated
+theme files, removes Firefox marked blocks/generated CSS and deletes files
+Monet created, restores the original GNOME accent color, `gtk-theme`,
+`color-scheme`, the User Themes name and Shell extension lists, restores the
+Qt environment file and unsets/reverts the environment variables, reverts
+Flatpak overrides, and clears its stored originals. Your saved preferences in
+`config.json` are kept.
 
 Uninstall:
 
@@ -542,14 +620,19 @@ Run the tests:
 python3 -m unittest discover -s tests -t .
 ```
 
-The tests use isolated temporary XDG directories and the in-memory GSettings
-backend, and mock systemd/Flatpak/GDM side effects so they never touch your
-real desktop. `tests/test_e2e.py` runs every scheme in light and dark mode
-through the real engine and asserts the GTK4, GTK3, Shell, Qt, accent and
-Flatpak outputs, every boolean option, the daemon flow and the CLI, including
-reset restoration. `tests/test_gdm.py` exercises the GDM helper against a
-temporary fake filesystem root, including staged installs, spool sync,
-removal, validation and failure handling. Tests that need matugen are skipped when no binary is found; set
+The tests use isolated temporary HOME and XDG directories, the in-memory
+GSettings backend, and seeded app configuration fixtures, and mock
+systemd/Flatpak/GDM side effects so they never touch your real desktop.
+`tests/test_e2e.py` runs every scheme in light and dark mode through the real
+engine and asserts the GTK4, GTK3, Shell, Qt, accent, Flatpak, Ptyxis, Zed,
+VS Code and Firefox outputs, every boolean option, the daemon flow and the
+CLI, including reset restoration. Dedicated modules cover the canonical
+`ThemeDocument`, JSONC editing, and each app adapter (`test_ptyxis.py`,
+`test_zed.py`, `test_vscode.py`, `test_firefox.py`), including JSONC/CSS/user.js
+preservation, backups, dry runs and restore semantics. `tests/test_gdm.py`
+exercises the GDM helper against a temporary fake filesystem root, including
+staged installs, spool sync, removal, validation and failure handling. Tests
+that need matugen are skipped when no binary is found; set
 `MONET_MATUGEN=/path/to/matugen` to run them and exercise real matugen
 generation. Shell stylesheet tests validate the generated CSS with GNOME
 Shell's own St stylesheet loader when `gjs` and the Mutter/St typelibs are
@@ -586,6 +669,14 @@ python3 -m py_compile monet_gnome/*.py
   to load new shared CSS. Qt apps read the platform theme environment when
   they start, and the systemd user environment update covers apps launched by
   the session manager.
+- **Ptyxis, Zed, VS Code and Firefox** are themed through their native
+  per-user configuration formats rather than by patching the applications.
+  Apps pick up changes on next launch (or live for Zed/VS Code once their theme
+  files are reloaded); if an app is open during an apply, restart it to be
+  sure. VS Code's generated extension is a normal user extension and can be
+  seen in the Extensions view. Firefox's internal chrome/new-tab CSS variable
+  names are best-effort and may need updates when Firefox changes its UI; the
+  new-tab/home styling only colors the built-in page, not web content.
 - **GDM login-screen theming** requires a one-time administrator authorization
   to install its root helper and systemd sync units. It is implemented as a
   root-owned GNOME Shell extension in GDM session mode plus a GDM dconf
