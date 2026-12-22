@@ -1,0 +1,1320 @@
+"""Pluggable theming backends.
+
+Every backend receives an :class:`ApplyContext` and knows how to apply and
+undo its own part of the theme.  Adding a new toolkit only means adding a
+class here and listing it in :data:`BACKENDS`.
+"""
+
+from __future__ import annotations
+
+import ctypes.util
+import glob
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from . import apps, colors, gdm_helper, gsettings, gtk_css, paths, shell_theme
+from .config import Config
+from .palette import Palette
+from .state import State
+from .util import atomic_write, run, strip_ansi
+
+GTK_SCHEMA = "org.gnome.desktop.interface"
+QT_ENV_FILE = paths.CONFIG_HOME / "environment.d" / "90-monet-gnome.conf"
+QT_PLATFORM_KEYS = ("QT_QPA_PLATFORMTHEME", "QT_STYLE_OVERRIDE")
+FLATPAK_FILESYSTEMS = ("xdg-config/gtk-3.0", "xdg-config/gtk-4.0")
+FLATPAK_ENV = {"QT_QPA_PLATFORMTHEME": "gtk3"}
+
+
+@dataclass
+class ApplyContext:
+    palette: Palette
+    mode: str
+    config: Config
+    state: State
+    dry_run: bool = False
+    wallpaper: Path | None = None
+
+
+@dataclass
+class BackendReport:
+    key: str
+    title: str
+    status: str  # applied | skipped | unavailable | error
+    detail: str = ""
+    warnings: list[str] = field(default_factory=list)
+
+    @property
+    def ok(self) -> bool:
+        return self.status in ("applied", "skipped")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "key": self.key,
+            "title": self.title,
+            "status": self.status,
+            "detail": self.detail,
+            "warnings": list(self.warnings),
+        }
+
+
+class Backend:
+    key = ""
+    title = ""
+
+    def available(self) -> tuple[bool, str]:
+        return True, ""
+
+    def apply(self, context: ApplyContext) -> BackendReport:
+        raise NotImplementedError
+
+    def reset(self, state: State, dry_run: bool = False) -> BackendReport:
+        return BackendReport(self.key, self.title, "skipped", "Nothing to undo")
+
+
+# ---------------------------------------------------------------------------
+# GTK 4 / libadwaita
+
+
+class Gtk4Backend(Backend):
+    key = "gtk4"
+    title = "GTK4 / libadwaita"
+
+    def available(self) -> tuple[bool, str]:
+        return True, "User CSS color layer (gtk.css / gtk-dark.css)"
+
+    def apply(self, context: ApplyContext) -> BackendReport:
+        if not context.config.apply_gtk4:
+            had_css = any(gtk_css.has_css_block(path) for path in gtk_css.gtk4_targets())
+            if not had_css:
+                return BackendReport(self.key, self.title, "skipped", "Disabled in settings")
+            if not context.dry_run:
+                for path in gtk_css.gtk4_targets():
+                    gtk_css.remove_css_block(path)
+            detail = "Disabled in settings · CSS layer removed" if not context.dry_run else "Disabled in settings · would remove CSS layer"
+            return BackendReport(self.key, self.title, "skipped", detail)
+        body = gtk_css.render_gtk4_css(context.palette, context.mode)
+        warnings: list[str] = []
+        refresh_detail = ""
+        if not context.dry_run:
+            changed = any(
+                body.strip() not in (path.read_text(encoding="utf-8", errors="ignore") if path.exists() else "")
+                for path in gtk_css.gtk4_targets()
+            )
+            for path in gtk_css.gtk4_targets():
+                gtk_css.upsert_css_block(path, body)
+            if changed:
+                refresh_detail, refresh_warnings = apps.refresh_resident_apps()
+                warnings.extend(refresh_warnings)
+                running = apps.running_flatpak_apps()
+                if running:
+                    warnings.append(
+                        "Restart running Flatpak apps to load the new theme: "
+                        + ", ".join(running)
+                    )
+        suffix = " (dry run)" if context.dry_run else ""
+        if refresh_detail:
+            suffix += f" · {refresh_detail}"
+        return BackendReport(
+            self.key,
+            self.title,
+            "applied",
+            f"{context.palette.scheme} · {context.mode} · {len(context.palette.tonal.get('primary', {}))} tones{suffix}",
+            warnings,
+        )
+
+    def reset(self, state: State, dry_run: bool = False) -> BackendReport:
+        suffix = ""
+        warnings: list[str] = []
+        if not dry_run:
+            had_css = any(gtk_css.has_css_block(path) for path in gtk_css.gtk4_targets())
+            for path in gtk_css.gtk4_targets():
+                gtk_css.remove_css_block(path)
+            if had_css:
+                refresh_detail, warnings = apps.refresh_resident_apps()
+                running = apps.running_flatpak_apps()
+                if running:
+                    warnings.append(
+                        "Restart running Flatpak apps to load the restored look: "
+                        + ", ".join(running)
+                    )
+                if refresh_detail:
+                    suffix = f" · {refresh_detail}"
+        return BackendReport(
+            self.key, self.title, "applied", f"Removed Monet CSS layer{suffix}", warnings
+        )
+
+
+# ---------------------------------------------------------------------------
+# GTK 3
+
+
+def _theme_directories() -> list[Path]:
+    directories: list[Path] = []
+    home = Path.home()
+    candidates = [
+        home / ".themes",
+        paths.DATA_HOME / "themes",
+        Path("/usr/share/themes"),
+        Path("/usr/local/share/themes"),
+    ]
+    for entry in os.environ.get("XDG_DATA_DIRS", "/usr/local/share:/usr/share").split(":"):
+        if entry:
+            candidates.append(Path(entry) / "themes")
+    for candidate in candidates:
+        if candidate not in directories:
+            directories.append(candidate)
+    return directories
+
+
+def _theme_exists(name: str) -> bool:
+    if not name:
+        return False
+    for root in _theme_directories():
+        theme = root / name
+        if (theme / "gtk-3.0" / "gtk.css").is_file() or (theme / "index.theme").is_file():
+            return True
+    return False
+
+
+def choose_gtk3_theme(current: str, mode: str) -> str:
+    """Pick the light/dark variant of whatever GTK3 theme is active.
+
+    No third-party theme is required: Adwaita and Adwaita-dark are always
+    present with GTK3, and adw-gtk3 or any other paired theme is used when it
+    happens to be installed.
+    """
+    current = current or "Adwaita"
+    lower = current.lower()
+    if mode == "dark":
+        if lower.endswith("-dark"):
+            return current if _theme_exists(current) else "Adwaita-dark"
+        for candidate in (f"{current}-dark", f"{current}-Dark", "Adwaita-dark"):
+            if _theme_exists(candidate):
+                return candidate
+        return current if _theme_exists(current) else "Adwaita-dark"
+    if lower.endswith("-dark"):
+        base = current[: -len("-dark")]
+        if _theme_exists(base):
+            return base
+    if _theme_exists(current):
+        return current
+    return "Adwaita" if _theme_exists("Adwaita") else current
+
+
+class Gtk3Backend(Backend):
+    key = "gtk3"
+    title = "GTK3"
+
+    def available(self) -> tuple[bool, str]:
+        library = ctypes.util.find_library("gtk-3")
+        if not library:
+            return False, "GTK3 library not found"
+        current = gsettings.get_string(GTK_SCHEMA, "gtk-theme", "Adwaita")
+        return True, f"Color layer + modern tweaks on {current}"
+
+    def apply(self, context: ApplyContext) -> BackendReport:
+        if not context.config.apply_gtk3:
+            had_css = any(gtk_css.has_css_block(path) for path in gtk_css.gtk3_targets())
+            original = context.state.original("gtk-theme")
+            if not had_css and original is None:
+                return BackendReport(self.key, self.title, "skipped", "Disabled in settings")
+            if not context.dry_run:
+                for path in gtk_css.gtk3_targets():
+                    gtk_css.remove_css_block(path)
+                if original and gsettings.has_key(GTK_SCHEMA, "gtk-theme"):
+                    gsettings.set_string(GTK_SCHEMA, "gtk-theme", str(original))
+                context.state.data["original"].pop("gtk-theme", None)
+                context.state.save()
+            detail = (
+                "Disabled in settings · CSS layer and theme restored"
+                if not context.dry_run
+                else "Disabled in settings · would remove CSS layer and restore theme"
+            )
+            return BackendReport(self.key, self.title, "skipped", detail)
+
+        body = gtk_css.render_gtk3_css(
+            context.palette, context.mode, modern=context.config.modern_gtk3
+        )
+        current = gsettings.get_string(GTK_SCHEMA, "gtk-theme", "Adwaita")
+        chosen = choose_gtk3_theme(current, context.mode)
+
+        if not context.dry_run:
+            for path in gtk_css.gtk3_targets():
+                gtk_css.upsert_css_block(path, body)
+            context.state.remember_original("gtk-theme", current)
+            if chosen != current and gsettings.has_key(GTK_SCHEMA, "gtk-theme"):
+                gsettings.set_string(GTK_SCHEMA, "gtk-theme", chosen)
+
+        tweaks = " + modern tweaks" if context.config.modern_gtk3 else ""
+        suffix = " (dry run)" if context.dry_run else ""
+        return BackendReport(
+            self.key,
+            self.title,
+            "applied",
+            f"{chosen} · {context.mode}{tweaks}{suffix}",
+        )
+
+    def reset(self, state: State, dry_run: bool = False) -> BackendReport:
+        if not dry_run:
+            for path in gtk_css.gtk3_targets():
+                gtk_css.remove_css_block(path)
+            original = state.data["original"].pop("gtk-theme", None)
+            if original and gsettings.has_key(GTK_SCHEMA, "gtk-theme"):
+                gsettings.set_string(GTK_SCHEMA, "gtk-theme", str(original))
+            state.save()
+        return BackendReport(self.key, self.title, "applied", "Removed Monet CSS layer")
+
+
+# ---------------------------------------------------------------------------
+# Qt
+
+
+_QT_PLUGIN_ROOTS = (
+    "/usr/lib/*/qt6/plugins",
+    "/usr/lib/qt6/plugins",
+    "/usr/lib64/qt6/plugins",
+    "/usr/lib/*/qt5/plugins",
+    "/usr/lib/qt5/plugins",
+    "/usr/lib64/qt5/plugins",
+)
+
+
+def _qt_plugins(subdirectory: str, filename: str) -> list[str]:
+    found: list[str] = []
+    for root in _QT_PLUGIN_ROOTS:
+        pattern = f"{root}/{subdirectory}/{filename}"
+        for match in glob.glob(pattern):
+            if match not in found:
+                found.append(match)
+    return found
+
+
+def qt_plugin_info() -> dict[str, Any]:
+    platform = _qt_plugins("platformthemes", "libqgtk3.so")
+    adwaita = _qt_plugins("styles", "adwaita.so")
+    versions: list[str] = []
+    for path in platform + adwaita:
+        if "/qt6/" in path and "Qt6" not in versions:
+            versions.append("Qt6")
+        if "/qt5/" in path and "Qt5" not in versions:
+            versions.append("Qt5")
+    return {
+        "platform_plugins": platform,
+        "adwaita_plugins": adwaita,
+        "versions": versions,
+    }
+
+
+def _user_manager_environment() -> dict[str, str] | None:
+    if shutil.which("systemctl") is None:
+        return None
+    try:
+        result = run(["systemctl", "--user", "show-environment"], timeout=8)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0:
+        return None
+    environment: dict[str, str] = {}
+    for line in result.stdout.splitlines():
+        if "=" in line:
+            key, value = line.split("=", 1)
+            environment[key] = value
+    return environment
+
+
+def _update_user_manager_environment(changes: dict[str, str | None]) -> tuple[bool, str]:
+    if shutil.which("systemctl") is None:
+        return False, "systemctl is not available; log out and back in to apply Qt settings"
+    to_set = [f"{key}={value}" for key, value in changes.items() if value is not None]
+    to_unset = [key for key, value in changes.items() if value is None]
+    try:
+        if to_set:
+            result = run(["systemctl", "--user", "set-environment", *to_set], timeout=8)
+            if result.returncode != 0:
+                return False, strip_ansi(result.stderr).strip() or "set-environment failed"
+        if to_unset:
+            result = run(["systemctl", "--user", "unset-environment", *to_unset], timeout=8)
+            if result.returncode != 0:
+                return False, strip_ansi(result.stderr).strip() or "unset-environment failed"
+    except (OSError, subprocess.SubprocessError) as error:
+        return False, str(error)
+    return True, ""
+
+
+class QtBackend(Backend):
+    key = "qt"
+    title = "Qt apps"
+
+    def available(self) -> tuple[bool, str]:
+        info = qt_plugin_info()
+        if not info["platform_plugins"]:
+            return (
+                False,
+                "Needs qt6-gtk-platformtheme or qt5-gtk-platformtheme",
+            )
+        versions = "/".join(info["versions"]) or "Qt"
+        if info["adwaita_plugins"]:
+            detail = f"{versions} GTK platform theme + Adwaita widget style"
+        else:
+            detail = (
+                f"{versions} GTK platform theme (colors, fonts, dialogs); "
+                "install adwaita-qt6 for Adwaita widgets"
+            )
+        return True, detail
+
+    def apply(self, context: ApplyContext) -> BackendReport:
+        if not context.config.apply_qt:
+            had_overrides = bool(context.state.data.get("qt")) or str(QT_ENV_FILE) in context.state.data.get("files", {})
+            if not had_overrides:
+                info = qt_plugin_info()
+                if not info["platform_plugins"]:
+                    return BackendReport(
+                        self.key,
+                        self.title,
+                        "unavailable",
+                        "Install qt6-gtk-platformtheme or qt5-gtk-platformtheme",
+                    )
+                return BackendReport(self.key, self.title, "skipped", "Disabled in settings")
+            warnings = self._cleanup(context.state, context.dry_run)
+            detail = (
+                "Disabled in settings · environment overrides removed"
+                if not context.dry_run
+                else "Disabled in settings · would remove environment overrides"
+            )
+            return BackendReport(self.key, self.title, "skipped", detail, warnings)
+        info = qt_plugin_info()
+        if not info["platform_plugins"]:
+            return BackendReport(
+                self.key,
+                self.title,
+                "unavailable",
+                "Install qt6-gtk-platformtheme or qt5-gtk-platformtheme",
+            )
+
+        environment = {"QT_QPA_PLATFORMTHEME": "gtk3"}
+        if info["adwaita_plugins"]:
+            environment["QT_STYLE_OVERRIDE"] = "Adwaita"
+
+        content = "# Generated by Monet GNOME\n" + "\n".join(
+            f"{key}={value}" for key, value in environment.items()
+        ) + "\n"
+
+        warnings: list[str] = []
+        if not context.dry_run:
+            context.state.backup_file(QT_ENV_FILE)
+            atomic_write(QT_ENV_FILE, content, mode=0o644)
+
+            current = _user_manager_environment()
+            qt_state = context.state.data.setdefault("qt", {})
+            for key in environment:
+                if key not in qt_state:
+                    qt_state[key] = {
+                        "original": current.get(key) if current is not None else None
+                    }
+            context.state.save()
+
+            ok, message = _update_user_manager_environment(dict(environment))
+            if not ok:
+                warnings.append(message)
+
+        style = " + Adwaita widgets" if info["adwaita_plugins"] else ""
+        suffix = " (dry run)" if context.dry_run else ""
+        return BackendReport(
+            self.key,
+            self.title,
+            "applied",
+            f"GTK platform theme{style}{suffix}",
+            warnings,
+        )
+
+    def _cleanup(self, state: State, dry_run: bool) -> list[str]:
+        if dry_run:
+            return []
+        warnings: list[str] = []
+        state.restore_file(QT_ENV_FILE)
+        qt_state = state.data.get("qt", {})
+        if isinstance(qt_state, dict) and qt_state:
+            changes: dict[str, str | None] = {}
+            for key, record in qt_state.items():
+                if key not in QT_PLATFORM_KEYS:
+                    continue
+                original = record.get("original") if isinstance(record, dict) else None
+                changes[key] = None if original is None else str(original)
+            if changes:
+                ok, message = _update_user_manager_environment(changes)
+                if not ok:
+                    warnings.append(message)
+            state.data["qt"] = {}
+            state.save()
+        return warnings
+
+    def reset(self, state: State, dry_run: bool = False) -> BackendReport:
+        warnings = self._cleanup(state, dry_run)
+        return BackendReport(
+            self.key, self.title, "applied", "Removed environment overrides", warnings
+        )
+
+
+# ---------------------------------------------------------------------------
+# Flatpak
+
+
+def _flatpak_installed() -> bool:
+    return shutil.which("flatpak") is not None
+
+
+def _flatpak_overrides() -> dict[str, Any] | None:
+    if not _flatpak_installed():
+        return None
+    try:
+        result = run(["flatpak", "override", "--user", "--show"], timeout=12)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0:
+        return None
+
+    filesystems: list[str] = []
+    environment: dict[str, str] = {}
+    section = ""
+    for raw_line in result.stdout.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            section = line[1:-1].lower()
+            continue
+        if section == "context" and line.startswith("filesystems="):
+            values = line.split("=", 1)[1]
+            filesystems.extend(value for value in values.split(";") if value)
+        elif section == "environment" and "=" in line:
+            key, value = line.split("=", 1)
+            environment[key] = value
+    return {"filesystems": filesystems, "env": environment}
+
+
+def _flatpak_has_filesystem(filesystems: list[str], wanted: str) -> bool:
+    return any(wanted in entry for entry in filesystems)
+
+
+class FlatpakBackend(Backend):
+    key = "flatpak"
+    title = "Flatpak apps"
+
+    def available(self) -> tuple[bool, str]:
+        if not _flatpak_installed():
+            return False, "Flatpak is not installed"
+        return True, "Shares GTK config and Qt platform env with sandboxed apps"
+
+    def apply(self, context: ApplyContext) -> BackendReport:
+        if not context.config.apply_flatpak:
+            if not context.state.data.get("flatpak"):
+                return BackendReport(self.key, self.title, "skipped", "Disabled in settings")
+            report = self.reset(context.state, context.dry_run)
+            detail = (
+                "Disabled in settings · overrides removed"
+                if not context.dry_run
+                else "Disabled in settings · would remove overrides"
+            )
+            return BackendReport(self.key, self.title, "skipped", detail, report.warnings)
+        if not _flatpak_installed():
+            return BackendReport(self.key, self.title, "unavailable", "Flatpak is not installed")
+
+        warnings: list[str] = []
+        if not context.dry_run:
+            before = _flatpak_overrides()
+            if before is None:
+                return BackendReport(
+                    self.key, self.title, "error", "Could not read Flatpak user overrides"
+                )
+            if not context.state.data.get("flatpak"):
+                context.state.data["flatpak"] = before
+                context.state.save()
+
+            arguments = ["flatpak", "override", "--user"]
+            for filesystem in FLATPAK_FILESYSTEMS:
+                arguments.append(f"--filesystem={filesystem}:ro")
+            for key, value in FLATPAK_ENV.items():
+                arguments.append(f"--env={key}={value}")
+            try:
+                result = run(arguments, timeout=30)
+            except (OSError, subprocess.SubprocessError) as error:
+                return BackendReport(self.key, self.title, "error", str(error))
+            if result.returncode != 0:
+                message = strip_ansi(result.stderr).strip() or "flatpak override failed"
+                return BackendReport(self.key, self.title, "error", message.splitlines()[-1])
+            if not _flatpak_installed():
+                warnings.append("Flatpak disappeared while applying overrides")
+
+        suffix = " (dry run)" if context.dry_run else ""
+        return BackendReport(
+            self.key,
+            self.title,
+            "applied",
+            f"gtk-3.0 + gtk-4.0 config, QT_QPA_PLATFORMTHEME=gtk3{suffix}",
+            warnings,
+        )
+
+    def reset(self, state: State, dry_run: bool = False) -> BackendReport:
+        if not _flatpak_installed():
+            return BackendReport(self.key, self.title, "skipped", "Flatpak is not installed")
+        original = state.data.get("flatpak")
+        if not isinstance(original, dict) or not original:
+            return BackendReport(self.key, self.title, "skipped", "No Flatpak overrides recorded")
+        if dry_run:
+            return BackendReport(self.key, self.title, "applied", "Would remove Flatpak overrides (dry run)")
+
+        original_filesystems = [str(item) for item in original.get("filesystems", [])]
+        original_environment = original.get("env", {})
+        if not isinstance(original_environment, dict):
+            original_environment = {}
+
+        arguments = ["flatpak", "override", "--user"]
+        for filesystem in FLATPAK_FILESYSTEMS:
+            if not _flatpak_has_filesystem(original_filesystems, filesystem):
+                arguments.append(f"--nofilesystem={filesystem}")
+        for key, value in FLATPAK_ENV.items():
+            old_value = original_environment.get(key)
+            if old_value is None:
+                arguments.append(f"--unset-env={key}")
+            elif old_value != value:
+                arguments.append(f"--env={key}={old_value}")
+
+        if len(arguments) > 3:
+            try:
+                result = run(arguments, timeout=30)
+            except (OSError, subprocess.SubprocessError) as error:
+                return BackendReport(self.key, self.title, "error", str(error))
+            if result.returncode != 0:
+                message = strip_ansi(result.stderr).strip() or "flatpak override failed"
+                return BackendReport(self.key, self.title, "error", message.splitlines()[-1])
+
+        state.data["flatpak"] = {}
+        state.save()
+        return BackendReport(self.key, self.title, "applied", "Removed Flatpak overrides")
+
+
+# ---------------------------------------------------------------------------
+# GNOME Shell (User Themes extension)
+
+
+SHELL_SCHEMA = "org.gnome.shell"
+USER_THEME_SCHEMA = "org.gnome.shell.extensions.user-theme"
+USER_THEME_EXTENSION = "user-theme@gnome-shell-extensions.gcampax.github.com"
+SHELL_THEME_NAME_KEY = "shell-theme-name"
+SHELL_ENABLED_KEY = "shell-enabled-extensions"
+SHELL_DISABLED_KEY = "shell-disabled-extensions"
+
+
+def user_theme_schema_dirs() -> list[Path]:
+    directories: list[Path] = []
+    home_data = paths.DATA_HOME
+    candidates = [home_data / "gnome-shell" / "extensions" / USER_THEME_EXTENSION / "schemas"]
+    default_home_data = Path.home() / ".local" / "share"
+    if default_home_data != home_data:
+        candidates.append(
+            default_home_data / "gnome-shell" / "extensions" / USER_THEME_EXTENSION / "schemas"
+        )
+    data_dirs = os.environ.get("XDG_DATA_DIRS", "/usr/local/share:/usr/share").split(":")
+    for entry in data_dirs:
+        if entry:
+            candidates.append(
+                Path(entry) / "gnome-shell" / "extensions" / USER_THEME_EXTENSION / "schemas"
+            )
+    for candidate in candidates:
+        if candidate not in directories:
+            directories.append(candidate)
+    return directories
+
+
+def user_theme_schema_dir() -> Path | None:
+    for directory in user_theme_schema_dirs():
+        if directory.is_dir() and gsettings.has_schema(USER_THEME_SCHEMA, directory):
+            return directory
+    return None
+
+
+def locate_user_theme_schema() -> tuple[bool, Path | None]:
+    """Return (available, schema_dir).
+
+    ``schema_dir`` is ``None`` when the schema lives in the default GSettings
+    schema source (some distributions install it system-wide).
+    """
+    directory = user_theme_schema_dir()
+    if directory is not None:
+        return True, directory
+    if gsettings.has_schema(USER_THEME_SCHEMA):
+        return True, None
+    return False, None
+
+
+def _shell_settings_present(state: State) -> bool:
+    original = state.data.get("original", {})
+    return any(
+        key in original for key in (SHELL_THEME_NAME_KEY, SHELL_ENABLED_KEY, SHELL_DISABLED_KEY)
+    ) or str(shell_theme.css_path()) in state.data.get("files", {})
+
+
+class ShellBackend(Backend):
+    key = "shell"
+    title = "GNOME Shell"
+
+    def available(self) -> tuple[bool, str]:
+        template_ok, template_detail = shell_theme.available()
+        if not template_ok:
+            return False, template_detail
+        if not locate_user_theme_schema()[0]:
+            return (
+                False,
+                "Install the User Themes extension (package gnome-shell-extensions)",
+            )
+        return True, "Recolors the panel, overview, OSDs and lock screen via User Themes"
+
+    def _ensure_extension_enabled(self, state: State) -> list[str]:
+        warnings: list[str] = []
+        if gsettings.get_boolean(SHELL_SCHEMA, "disable-user-extensions", False):
+            warnings.append("User extensions are disabled in GNOME Shell; enable them to see the theme")
+        if gsettings.has_key(SHELL_SCHEMA, "enabled-extensions"):
+            enabled = gsettings.get_strv(SHELL_SCHEMA, "enabled-extensions", [])
+            if USER_THEME_EXTENSION not in enabled:
+                state.remember_original(SHELL_ENABLED_KEY, list(enabled))
+                if not gsettings.set_strv(
+                    SHELL_SCHEMA, "enabled-extensions", [*enabled, USER_THEME_EXTENSION]
+                ):
+                    warnings.append("Could not enable the User Themes extension")
+        if gsettings.has_key(SHELL_SCHEMA, "disabled-extensions"):
+            disabled = gsettings.get_strv(SHELL_SCHEMA, "disabled-extensions", [])
+            if USER_THEME_EXTENSION in disabled:
+                state.remember_original(SHELL_DISABLED_KEY, list(disabled))
+                if not gsettings.set_strv(
+                    SHELL_SCHEMA,
+                    "disabled-extensions",
+                    [item for item in disabled if item != USER_THEME_EXTENSION],
+                ):
+                    warnings.append("Could not remove User Themes from disabled extensions")
+        return warnings
+
+    def _restore_settings(self, state: State) -> None:
+        original = state.data.get("original", {})
+        schema_ok, schema_dir = locate_user_theme_schema()
+
+        if SHELL_THEME_NAME_KEY in original:
+            value = original.pop(SHELL_THEME_NAME_KEY)
+            if schema_ok and value is not None:
+                gsettings.set_string(
+                    USER_THEME_SCHEMA, "name", str(value), schema_dir=schema_dir
+                )
+
+        if SHELL_DISABLED_KEY in original:
+            value = original.pop(SHELL_DISABLED_KEY)
+            if isinstance(value, list) and gsettings.has_key(SHELL_SCHEMA, "disabled-extensions"):
+                gsettings.set_strv(
+                    SHELL_SCHEMA, "disabled-extensions", [str(item) for item in value]
+                )
+
+        if SHELL_ENABLED_KEY in original:
+            value = original.pop(SHELL_ENABLED_KEY)
+            if isinstance(value, list) and gsettings.has_key(SHELL_SCHEMA, "enabled-extensions"):
+                gsettings.set_strv(
+                    SHELL_SCHEMA, "enabled-extensions", [str(item) for item in value]
+                )
+
+    def _apply_settings(self, state: State, schema_dir: Path | None) -> bool:
+        current = gsettings.get_string(USER_THEME_SCHEMA, "name", "", schema_dir)
+        state.remember_original(SHELL_THEME_NAME_KEY, current)
+        if current == shell_theme.SHELL_THEME_NAME:
+            # The User Themes extension only reloads on a `name` change.
+            gsettings.set_string(USER_THEME_SCHEMA, "name", "", schema_dir=schema_dir)
+        return gsettings.set_string(
+            USER_THEME_SCHEMA,
+            "name",
+            shell_theme.SHELL_THEME_NAME,
+            schema_dir=schema_dir,
+        )
+
+    def _cleanup_files(self, state: State) -> None:
+        css = shell_theme.css_path()
+        if str(css) in state.data.get("files", {}):
+            state.restore_file(css)
+        for directory in (shell_theme.theme_dir(), shell_theme.theme_root()):
+            try:
+                directory.rmdir()
+            except OSError:
+                pass
+
+    def _cleanup(self, state: State, dry_run: bool) -> None:
+        if dry_run:
+            return
+        self._restore_settings(state)
+        self._cleanup_files(state)
+        state.save()
+
+    def apply(self, context: ApplyContext) -> BackendReport:
+        schema_ok, schema_dir = locate_user_theme_schema()
+        template_ok, template_detail = shell_theme.available()
+
+        if not context.config.apply_shell:
+            had_changes = _shell_settings_present(context.state)
+            if not had_changes:
+                return BackendReport(self.key, self.title, "skipped", "Disabled in settings")
+            self._cleanup(context.state, context.dry_run)
+            detail = (
+                "Disabled in settings · theme removed and settings restored"
+                if not context.dry_run
+                else "Disabled in settings · would remove theme and restore settings"
+            )
+            return BackendReport(self.key, self.title, "skipped", detail)
+
+        if not template_ok or not schema_ok:
+            detail = (
+                template_detail
+                if not template_ok
+                else "Install the User Themes extension (package gnome-shell-extensions)"
+            )
+            if _shell_settings_present(context.state):
+                self._cleanup(context.state, context.dry_run)
+                detail += (
+                    " · would remove previous theme"
+                    if context.dry_run
+                    else " · previous theme removed"
+                )
+            return BackendReport(self.key, self.title, "unavailable", detail)
+
+        try:
+            stylesheet = shell_theme.render_shell_css(context.palette, context.mode)
+        except shell_theme.ShellThemeError as error:
+            return BackendReport(self.key, self.title, "error", str(error))
+
+        warnings: list[str] = []
+        if not context.dry_run:
+            css = shell_theme.css_path()
+            context.state.backup_file(css)
+            atomic_write(css, stylesheet, mode=0o644)
+            warnings.extend(self._ensure_extension_enabled(context.state))
+            if not self._apply_settings(context.state, schema_dir):
+                return BackendReport(
+                    self.key,
+                    self.title,
+                    "error",
+                    "Could not set org.gnome.shell.extensions.user-theme name",
+                    warnings,
+                )
+
+        suffix = " (dry run)" if context.dry_run else ""
+        return BackendReport(
+            self.key,
+            self.title,
+            "applied",
+            f"{shell_theme.SHELL_THEME_NAME} · {context.mode}{suffix}",
+            warnings,
+        )
+
+    def reset(self, state: State, dry_run: bool = False) -> BackendReport:
+        if dry_run:
+            return BackendReport(self.key, self.title, "applied", "Would remove Monet Shell theme (dry run)")
+        self._cleanup(state, dry_run=False)
+        return BackendReport(self.key, self.title, "applied", "Removed Monet Shell theme and restored settings")
+
+
+# ---------------------------------------------------------------------------
+# GDM login screen (system-wide stylesheet + GDM dconf via helper)
+
+GDM_SYNC_TIMEOUT = 10.0
+GDM_HELPER_TIMEOUT = 300.0
+
+
+def _gdm_present() -> bool:
+    if not Path("/usr/share/gdm/dconf").is_dir():
+        return False
+    if not Path("/usr/share/gdm/generate-config").is_file():
+        return False
+    return any(
+        Path(candidate).is_file()
+        for candidate in ("/usr/sbin/gdm3", "/usr/sbin/gdm", "/usr/bin/gdm")
+    )
+
+
+def _gdm_helper_command() -> list[str] | None:
+    python = sys.executable or shutil.which("python3") or "/usr/bin/python3"
+    script = str(Path(gdm_helper.__file__).resolve())
+    if os.geteuid() == 0:
+        return [python, script]
+    pkexec = shutil.which("pkexec")
+    if not pkexec:
+        return None
+    return [pkexec, python, script]
+
+
+def _normalize_gdm_result(payload: dict[str, Any]) -> dict[str, Any]:
+    warnings = payload.get("warnings")
+    if not isinstance(warnings, list):
+        warnings = []
+    return {
+        "ok": bool(payload.get("ok")),
+        "error": str(payload.get("error") or ""),
+        "warnings": [str(item) for item in warnings if item],
+        "auto_sync": bool(payload.get("auto_sync", False)),
+    }
+
+
+def _parse_helper_output(stdout: str) -> dict[str, Any] | None:
+    for line in reversed(stdout.splitlines()):
+        stripped = line.strip()
+        if not stripped.startswith("{"):
+            continue
+        try:
+            payload = json.loads(stripped)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(payload, dict) and "ok" in payload:
+            return _normalize_gdm_result(payload)
+    return None
+
+
+def _helper_error(returncode: int, stderr: str) -> str:
+    if returncode == 126:
+        return "Administrator authentication was cancelled; GDM was not changed"
+    if returncode == 127:
+        return "Administrator authentication failed or is unavailable"
+    lines = [line.strip() for line in strip_ansi(stderr or "").splitlines() if line.strip()]
+    if lines:
+        return lines[-1]
+    return f"GDM helper exited with status {returncode}"
+
+
+def _run_gdm_helper(
+    arguments: list[str], *, timeout: float = GDM_HELPER_TIMEOUT
+) -> dict[str, Any]:
+    command = _gdm_helper_command()
+    if command is None:
+        return {
+            "ok": False,
+            "error": "pkexec (polkit) is required to authorize GDM changes",
+            "warnings": [],
+            "auto_sync": False,
+        }
+    try:
+        result = run([*command, *arguments], timeout=timeout)
+    except (OSError, subprocess.SubprocessError) as error:
+        return {"ok": False, "error": str(error), "warnings": [], "auto_sync": False}
+    payload = _parse_helper_output(result.stdout)
+    if payload is not None:
+        return payload
+    return {
+        "ok": False,
+        "error": _helper_error(result.returncode, result.stderr),
+        "warnings": [],
+        "auto_sync": False,
+    }
+
+
+def _gdm_auto_sync_ready() -> bool:
+    spool = Path(gdm_helper.SPOOL_DIR)
+    try:
+        if not spool.is_dir() or not os.access(spool, os.W_OK):
+            return False
+    except OSError:
+        return False
+    if shutil.which("systemctl") is None:
+        return False
+    try:
+        result = run(
+            ["systemctl", "is-active", "--quiet", gdm_helper.PATH_UNIT], timeout=5
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return result.returncode == 0
+
+
+def _gdm_wallpaper_for(context: ApplyContext) -> Path | None:
+    if context.wallpaper is not None:
+        return context.wallpaper
+    if context.config.wallpaper:
+        candidate = Path(context.config.wallpaper).expanduser()
+        if candidate.is_file():
+            return candidate
+    try:
+        from .engine import gnome_wallpaper
+
+        return gnome_wallpaper(context.mode)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _gdm_wallpaper_suffix(path: Path) -> str | None:
+    """Return a supported wallpaper suffix from magic bytes or the extension.
+
+    GNOME's own background fallback (``~/.config/background``) is a real image
+    without any file extension, so the type is sniffed from its content when
+    the extension does not name a supported format.
+    """
+    suffix = path.suffix.lower()
+    if suffix in gdm_helper.WALLPAPER_SUFFIXES:
+        return suffix
+    try:
+        with path.open("rb") as handle:
+            head = handle.read(16)
+    except OSError:
+        return None
+    if head.startswith(b"\xff\xd8\xff"):
+        return ".jpg"
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return ".png"
+    if head.startswith((b"GIF87a", b"GIF89a")):
+        return ".gif"
+    if len(head) >= 12 and head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return ".webp"
+    return None
+
+
+def _stage_gdm_apply(
+    css: str, mode: str, wallpaper_path: Path | None, request_id: str
+) -> tuple[Path, dict[str, Any], list[str]]:
+    warnings: list[str] = []
+    staging = Path(tempfile.mkdtemp(prefix="monet-gnome-gdm-"))
+    os.chmod(staging, 0o700)
+    css_name = "gnome-shell.css"
+    (staging / css_name).write_text(css, encoding="utf-8")
+    os.chmod(staging / css_name, 0o600)
+
+    wallpaper_name: str | None = None
+    if wallpaper_path is not None:
+        suffix = _gdm_wallpaper_suffix(wallpaper_path)
+        if suffix is not None:
+            try:
+                info = wallpaper_path.stat()
+                if not wallpaper_path.is_file():
+                    raise OSError("not a regular file")
+                if info.st_size > gdm_helper.MAX_WALLPAPER_BYTES:
+                    raise ValueError("wallpaper is too large")
+                data = wallpaper_path.read_bytes()
+                if len(data) > gdm_helper.MAX_WALLPAPER_BYTES:
+                    raise ValueError("wallpaper is too large")
+                wallpaper_name = f"wallpaper{suffix}"
+                (staging / wallpaper_name).write_bytes(data)
+                os.chmod(staging / wallpaper_name, 0o600)
+            except (OSError, ValueError) as error:
+                warnings.append(f"GDM background was not changed: {error}")
+        else:
+            warnings.append(
+                "GDM background was not changed: this wallpaper format is not "
+                "supported (use PNG, JPEG, WebP or GIF)"
+            )
+
+    request = {
+        "action": "apply",
+        "id": request_id,
+        "mode": mode,
+        "css": css_name,
+        "wallpaper": wallpaper_name,
+    }
+    (staging / gdm_helper.REQUEST_FILE).write_text(
+        json.dumps(request, sort_keys=True) + "\n", encoding="utf-8"
+    )
+    os.chmod(staging / gdm_helper.REQUEST_FILE, 0o600)
+    return staging, request, warnings
+
+
+def _write_spool_apply(staging: Path, request: dict[str, Any]) -> None:
+    spool = Path(gdm_helper.SPOOL_DIR)
+    names: list[str] = [request["css"]]
+    if request.get("wallpaper"):
+        names.append(request["wallpaper"])
+    for name in names:
+        atomic_write(spool / name, (staging / name).read_bytes(), mode=0o600)
+    # The request file is written last so the path unit sees a complete update.
+    atomic_write(
+        spool / gdm_helper.REQUEST_FILE,
+        json.dumps(request, sort_keys=True) + "\n",
+        mode=0o600,
+    )
+
+
+def _write_spool_remove(request_id: str) -> None:
+    spool = Path(gdm_helper.SPOOL_DIR)
+    request = {"action": "remove", "id": request_id}
+    atomic_write(
+        spool / gdm_helper.REQUEST_FILE,
+        json.dumps(request, sort_keys=True) + "\n",
+        mode=0o600,
+    )
+
+
+def _wait_for_gdm_status(
+    request_id: str, *, timeout: float | None = None
+) -> dict[str, Any]:
+    if timeout is None:
+        timeout = GDM_SYNC_TIMEOUT
+    status_path = Path(gdm_helper.STATUS_FILE)
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            text = status_path.read_text(encoding="utf-8")
+        except OSError:
+            text = ""
+        if text:
+            try:
+                payload = json.loads(text)
+            except json.JSONDecodeError:
+                payload = None
+            if (
+                isinstance(payload, dict)
+                and str(payload.get("id") or "") == request_id
+            ):
+                return _normalize_gdm_result(payload)
+        if time.monotonic() >= deadline:
+            return {
+                "ok": False,
+                "error": "Timed out waiting for the GDM sync service to confirm the update",
+                "warnings": [],
+                "auto_sync": False,
+            }
+        time.sleep(0.1)
+
+
+def _remove_gdm_theme() -> dict[str, Any]:
+    if _gdm_auto_sync_ready():
+        request_id = uuid.uuid4().hex[:12]
+        try:
+            _write_spool_remove(request_id)
+        except OSError:
+            pass
+        else:
+            return _wait_for_gdm_status(request_id)
+    return _run_gdm_helper(["remove"])
+
+
+class GdmBackend(Backend):
+    key = "gdm"
+    title = "GDM login screen"
+
+    def available(self) -> tuple[bool, str]:
+        if not _gdm_present():
+            return False, "GDM (gdm3) is not installed"
+        template_ok, detail = shell_theme.available()
+        if not template_ok:
+            return False, detail
+        record = State().data.get("gdm")
+        installed = isinstance(record, dict) and record.get("installed")
+        if not installed and os.geteuid() != 0:
+            if shutil.which("pkexec") is None and not _gdm_auto_sync_ready():
+                return False, "Needs polkit's pkexec to authorize installing the GDM helper"
+        if installed:
+            if record.get("auto_sync"):
+                return True, "Installed for GDM · updates sync automatically"
+            return True, "Installed for GDM · changes ask for administrator approval"
+        return (
+            True,
+            "Optional · themes the login screen and background (asks for administrator password once)",
+        )
+
+    def apply(self, context: ApplyContext) -> BackendReport:
+        record = context.state.data.get("gdm")
+        if not context.config.apply_gdm:
+            if not isinstance(record, dict) or not record:
+                return BackendReport(self.key, self.title, "skipped", "Disabled in settings")
+            if context.dry_run:
+                return BackendReport(
+                    self.key,
+                    self.title,
+                    "skipped",
+                    "Disabled in settings · would remove GDM login-screen theme",
+                )
+            result = _remove_gdm_theme()
+            warnings = list(result.get("warnings") or [])
+            if not result.get("ok"):
+                return BackendReport(
+                    self.key,
+                    self.title,
+                    "error",
+                    f"Could not remove GDM theme: {result.get('error') or 'unknown error'}",
+                    warnings,
+                )
+            context.state.data["gdm"] = {}
+            context.state.save()
+            return BackendReport(
+                self.key,
+                self.title,
+                "skipped",
+                "Disabled in settings · GDM theme removed",
+                warnings,
+            )
+
+        available, detail = self.available()
+        if not available:
+            return BackendReport(self.key, self.title, "unavailable", detail)
+        try:
+            stylesheet = shell_theme.render_shell_css(context.palette, context.mode)
+        except shell_theme.ShellThemeError as error:
+            return BackendReport(self.key, self.title, "error", str(error))
+
+        wallpaper = _gdm_wallpaper_for(context)
+        dry_suffix = " (dry run)" if context.dry_run else ""
+        if context.dry_run:
+            supported = wallpaper is not None and _gdm_wallpaper_suffix(wallpaper) is not None
+            background = "login background synced" if supported else "login background unchanged"
+            return BackendReport(
+                self.key,
+                self.title,
+                "applied",
+                f"{shell_theme.SHELL_THEME_NAME} · {context.mode} · {background}{dry_suffix}",
+            )
+
+        request_id = uuid.uuid4().hex[:12]
+        staging, request, warnings = _stage_gdm_apply(
+            stylesheet, context.mode, wallpaper, request_id
+        )
+        try:
+            if _gdm_auto_sync_ready():
+                try:
+                    _write_spool_apply(staging, request)
+                except OSError as error:
+                    return BackendReport(
+                        self.key,
+                        self.title,
+                        "error",
+                        f"Could not queue GDM update: {error}",
+                        warnings,
+                    )
+                result = _wait_for_gdm_status(request_id)
+                if result.get("ok"):
+                    result["auto_sync"] = True
+            else:
+                result = _run_gdm_helper(
+                    [
+                        "apply",
+                        "--staging",
+                        str(staging),
+                        "--uid",
+                        str(os.getuid()),
+                        "--gid",
+                        str(os.getgid()),
+                    ]
+                )
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
+
+        warnings.extend(result.get("warnings") or [])
+        if not result.get("ok"):
+            return BackendReport(
+                self.key,
+                self.title,
+                "error",
+                f"Could not theme GDM: {result.get('error') or 'unknown error'}",
+                warnings,
+            )
+        context.state.data["gdm"] = {
+            "installed": True,
+            "auto_sync": bool(result.get("auto_sync", False)),
+            "mode": context.mode,
+            "wallpaper": request.get("wallpaper") or "",
+        }
+        context.state.save()
+        background = (
+            "login background synced"
+            if request.get("wallpaper")
+            else "login background unchanged"
+        )
+        return BackendReport(
+            self.key,
+            self.title,
+            "applied",
+            f"{shell_theme.SHELL_THEME_NAME} · {context.mode} · {background}",
+            warnings,
+        )
+
+    def reset(self, state: State, dry_run: bool = False) -> BackendReport:
+        record = state.data.get("gdm")
+        if not isinstance(record, dict) or not record:
+            return BackendReport(self.key, self.title, "skipped", "No GDM theme recorded")
+        if dry_run:
+            return BackendReport(
+                self.key, self.title, "applied", "Would remove Monet GDM theme (dry run)"
+            )
+        result = _remove_gdm_theme()
+        warnings = list(result.get("warnings") or [])
+        if not result.get("ok"):
+            return BackendReport(
+                self.key,
+                self.title,
+                "error",
+                f"Could not remove GDM theme: {result.get('error') or 'unknown error'}",
+                warnings,
+            )
+        state.data["gdm"] = {}
+        state.save()
+        return BackendReport(
+            self.key, self.title, "applied", "Removed Monet GDM theme", warnings
+        )
+
+
+# ---------------------------------------------------------------------------
+# GNOME accent color (also drives GNOME Shell's accent)
+
+
+class AccentBackend(Backend):
+    key = "accent"
+    title = "GNOME accent"
+
+    def available(self) -> tuple[bool, str]:
+        if not gsettings.has_key(GTK_SCHEMA, "accent-color"):
+            return False, "Requires GNOME 47 or newer"
+        return True, "Sets the native GNOME accent (also used by GNOME Shell)"
+
+    def apply(self, context: ApplyContext) -> BackendReport:
+        if not context.config.sync_accent:
+            if "accent-color" not in context.state.data["original"]:
+                return BackendReport(self.key, self.title, "skipped", "Disabled in settings")
+            if not context.dry_run:
+                original = context.state.data["original"].pop("accent-color", None)
+                if original and gsettings.has_key(GTK_SCHEMA, "accent-color"):
+                    gsettings.set_string(GTK_SCHEMA, "accent-color", str(original))
+                context.state.save()
+            detail = (
+                "Disabled in settings · accent restored"
+                if not context.dry_run
+                else "Disabled in settings · would restore accent"
+            )
+            return BackendReport(self.key, self.title, "skipped", detail)
+        if not gsettings.has_key(GTK_SCHEMA, "accent-color"):
+            return BackendReport(self.key, self.title, "unavailable", "Requires GNOME 47 or newer")
+
+        accent = colors.nearest_accent(context.palette.seed)
+        if not context.dry_run:
+            current = gsettings.get_string(GTK_SCHEMA, "accent-color", "")
+            context.state.remember_original("accent-color", current)
+            gsettings.set_string(GTK_SCHEMA, "accent-color", accent)
+        suffix = " (dry run)" if context.dry_run else ""
+        return BackendReport(
+            self.key,
+            self.title,
+            "applied",
+            f"{accent} · nearest to {context.palette.seed}{suffix}",
+        )
+
+    def reset(self, state: State, dry_run: bool = False) -> BackendReport:
+        if not dry_run:
+            original = state.data["original"].pop("accent-color", None)
+            if original and gsettings.has_key(GTK_SCHEMA, "accent-color"):
+                gsettings.set_string(GTK_SCHEMA, "accent-color", str(original))
+            state.save()
+        return BackendReport(self.key, self.title, "applied", "Restored GNOME accent")
+
+
+BACKENDS: tuple[Backend, ...] = (
+    Gtk4Backend(),
+    Gtk3Backend(),
+    QtBackend(),
+    FlatpakBackend(),
+    ShellBackend(),
+    GdmBackend(),
+    AccentBackend(),
+)
