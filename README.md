@@ -363,8 +363,10 @@ detected. Invalid settings are left untouched with a warning; reset restores
 the two keys, keeps later user edits, and removes or restores the generated
 extension files.
 
-**Firefox** — Firefox profiles are discovered from `profiles.ini` under native,
-Flatpak and Snap profile roots. Monet generates
+**Firefox** — Firefox profiles are discovered from `profiles.ini` under the
+profile roots Firefox actually uses today: `~/.config/mozilla/firefox` (current
+Firefox releases), `~/.mozilla/firefox` (legacy), plus the Flatpak and Snap
+data roots. Monet generates
 `chrome/monet-theme.css` (browser chrome and toolbar variables) and
 `chrome/monet-newtab.css` (native `about:newtab` and `about:home` variables),
 prepends a marked `@import` block to `userChrome.css` and `userContent.css`
