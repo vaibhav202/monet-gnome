@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Monet GNOME installer — installs the app, its icon/desktop entry, the
 # background daemon unit, and the pinned matugen binary into ~/.local.
-# GNOME Shell theming uses the system Shell stylesheet and the standard User
-# Themes extension at apply time; optional GDM login-screen theming installs
-# its root helper on demand through pkexec, not here.
+# GNOME Shell theming uses the system Shell stylesheet and Monet's own small
+# per-user Shell extension (installed at apply time; standard User Themes is an
+# optional reload bridge); optional GDM login-screen theming installs its root
+# helper on demand through pkexec, not here.
 set -euo pipefail
 
 APP_ID="io.github.monetgnome.Monet"
@@ -28,9 +29,9 @@ Installs ${APP_NAME} into your home directory:
   systemd user service ~/.config/systemd/user/monet-gnome.service
 
 At apply time Monet themes GTK4/libadwaita, GTK3, Qt and Flatpak apps, syncs the
-GNOME accent color, generates a GNOME Shell user theme loaded through the
-standard User Themes extension (package gnome-shell-extensions), and can
-optionally theme the GDM login screen (asks for administrator approval once).
+GNOME accent color, generates a GNOME Shell user theme loaded through Monet's
+own per-user Shell extension (desktop and lock screen), and can optionally
+theme the GDM login screen (asks for administrator approval once).
 
 Options:
   --no-matugen    Do not download matugen; use only the built-in OKLCH engine.
@@ -259,7 +260,7 @@ echo "  Check status:             monet-gnome status"
 if [ "$SERVICE_STATUS" -eq 1 ]; then
     echo "  The background service is running; it re-themes when your wallpaper or dark mode changes."
 fi
-echo "  GNOME Shell theming needs the standard User Themes extension (package gnome-shell-extensions);"
+echo "  GNOME Shell theming installs Monet's own small Shell extension; log out and back in once after the first apply."
 echo "  Optional GDM login-screen theming is a switch under Apply to in Monet (asks for admin approval once)."
 echo "  'monet-gnome doctor' shows whether Shell, GDM and all other backends are available."
 
