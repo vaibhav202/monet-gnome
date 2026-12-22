@@ -1,0 +1,590 @@
+# Monet — Material You for GNOME
+
+Monet is a native Material You ("monet") theming app for GNOME. It builds a full
+Material color palette from your wallpaper and colors **GTK4/libadwaita, GTK3,
+Qt, Flatpak apps, the GNOME Shell and optionally the GDM login screen** to
+match — with a clean libadwaita control center, a background engine that
+re-themes automatically, and a one-step reset back to your original look.
+
+- **Native GTK4 / libadwaita app**, not a desktop GNOME Shell extension or a
+  patched Mutter. GNOME Shell theming is delivered as a generated user theme
+  loaded by the standard *User Themes* extension (`gnome-shell-extensions`),
+  which Monet enables for you when needed. Optional GDM login-screen theming
+  uses a tiny root-owned extension enabled only in GDM's greeter session.
+- **Self-contained GTK3 theming**: Monet generates and serves its own GTK3 CSS
+  layer on stock Adwaita (or on whatever GTK3 theme you already use). No
+  `adw-gtk3` dependency.
+- **Generated GNOME Shell theme**: recolors the Shell stylesheet installed on
+  your system at apply time — panel, overview, dash, OSDs, dialogs and lock
+  screen — without copying or redistributing GNOME's CSS.
+- **Optional matugen engine** (pinned v4.2.0) for the complete Material scheme
+  family, with a **built-in OKLCH engine** as a zero-dependency fallback.
+
+---
+
+## Highlights
+
+- **Live preview** — light and dark miniature app windows, 8 palette swatches
+  (click any swatch to copy its hex), mode/scheme/seed/engine details.
+- **Ten schemes** — Tonal spot (default), Vibrant, Expressive, Content,
+  Fidelity, Rainbow, Fruit salad, Monochrome, Neutral and Smart.
+- **Palette controls** — Auto/Light/Dark mode, scheme picker, custom seed color
+  or "Use wallpaper", source-color chips extracted from the wallpaper, engine
+  choice, and a matugen contrast slider (−1 to 1).
+- **Per-backend switches** — GTK4, GTK3, modern GTK3 tweaks, Qt, Flatpak,
+  GNOME Shell, GDM login screen, GNOME accent sync and automatic re-theming.
+  All edits save immediately.
+- **Status panel** — shows exactly what the last Apply did for each backend.
+- **Non-destructive** — CSS is inserted as marked blocks and your own CSS and
+  existing Qt environment files are preserved. The Shell theme is a separate
+  user theme, so your previous User Themes selection and extension lists are
+  restored on reset. Reset removes only Monet's changes and restores the
+  original GSettings.
+- **Auto re-theming** — an optional `systemd --user` service watches wallpaper
+  changes, dark-mode changes, the wallpaper file and saved preferences, then
+  re-applies with a short debounce. When GDM login-screen theming is enabled,
+  a root-owned sync helper keeps the login theme and background updated too.
+- **Long-lived apps refresh** — when the GTK CSS changes, Monet quits idle
+  resident processes (Nautilus, GNOME Software's background service) so their
+  next window loads the new colors (deferring until the last open window
+  closes if you are using them).
+
+---
+
+## Requirements
+
+- Linux with GNOME and a Wayland or X11 session.
+- **Python 3.10+** with PyGObject, **GTK 4.10+** and **libadwaita 1.5+**.
+  (Developed and tested on GNOME 48 / GTK 4.18 / libadwaita 1.7; the GNOME
+  accent backend needs GNOME 47+ and is skipped gracefully on older versions.)
+- **GTK3 runtime** for the GTK3 backend (`libgtk-3.so.0`). Stock Adwaita is
+  enough; `adw-gtk3` is *not* required.
+- **GNOME Shell theming**: the system Shell stylesheet
+  (`/usr/share/gnome-shell/gnome-shell-theme.gresource`, shipped with GNOME
+  Shell) and the standard **User Themes** extension with its GSettings schema
+  (package `gnome-shell-extensions`). If either is missing the Shell backend is
+  reported as unavailable and the rest of Monet still works.
+- Optional: Qt GTK platform theme (`qt6-gtk-platformtheme` /
+  `qt5-gtk-platformtheme`; `adwaita-qt6` for the Adwaita widget style).
+- Optional: Flatpak, and a working `systemctl --user` session for the daemon
+  and live Qt environment updates.
+- Optional **GDM login-screen theming**: GDM (`gdm3`), its dconf setup
+  (`/usr/share/gdm/dconf`), `pkexec`/polkit for the one-time administrator
+  authorization, and systemd for automatic later updates. Without GDM the
+  switch is shown disabled and everything else works normally.
+- `curl` or `wget`, `tar` and `sha256sum` for `install.sh` to fetch matugen.
+
+Debian / Ubuntu package hints:
+
+```bash
+sudo apt install python3 python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 \
+  libgtk-3-0t64 gnome-shell-extensions \
+  qt6-gtk-platformtheme adwaita-qt6 flatpak
+```
+
+Fedora / Arch: install the equivalents — `python3-gobject`, `gtk4`,
+`libadwaita`, `gtk3`, `gnome-shell-extensions`, a Qt GTK platform theme
+package, `adwaita-qt6` (optional) and `flatpak` (optional).
+
+---
+
+## Installation
+
+Clone the repository and install:
+
+```bash
+git clone https://github.com/vaibhav202/monet-gnome.git
+cd monet-gnome
+./install.sh
+```
+
+Or, from an existing checkout:
+
+```bash
+cd monet-gnome
+./install.sh
+```
+
+`install.sh` installs everything under your home directory — no root needed:
+
+| What | Where |
+| --- | --- |
+| Python package | `~/.local/share/monet-gnome/monet_gnome/` |
+| Launcher | `~/.local/bin/monet-gnome` |
+| Desktop entry | `~/.local/share/applications/io.github.monetgnome.Monet.desktop` |
+| App icon | `~/.local/share/icons/hicolor/scalable/apps/io.github.monetgnome.Monet.svg` |
+| AppStream metadata | `~/.local/share/metainfo/io.github.monetgnome.Monet.metainfo.xml` |
+| matugen 4.2.0 (optional) | `~/.local/share/monet-gnome/bin/matugen` |
+| systemd user unit | `~/.config/systemd/user/monet-gnome.service` |
+
+Installer options:
+
+```bash
+./install.sh --no-matugen    # skip the matugen download; built-in engine only
+./install.sh --no-service    # install the unit but do not enable/start it
+./install.sh --apply         # generate and apply the theme immediately
+./install.sh --help
+```
+
+The installer checks for GTK4/libadwaita, copies the app, and downloads the
+pinned matugen release
+`https://github.com/InioX/matugen/releases/download/v4.2.0/matugen-4.2.0-x86_64.tar.gz`
+and verifies its SHA-256 before installing it. If the download fails it warns
+and continues with the built-in engine; a checksum mismatch aborts the install.
+(On non-x86_64 machines matugen is skipped automatically unless you provide a
+`MONET_MATUGEN_URL` / `MONET_MATUGEN_SHA256`.)
+
+Finally it enables and starts `monet-gnome.service` for your user session. The
+daemon applies your settings on startup, so the desktop is themed right away
+when automatic re-theming is on (the default). Check it with:
+
+```bash
+systemctl --user status monet-gnome.service
+```
+
+If `~/.local/bin` is not on your `PATH`, add it (`export
+PATH="$HOME/.local/bin:$PATH"`) or run `~/.local/bin/monet-gnome`.
+
+---
+
+## Using the control center
+
+Launch **Monet** from your app grid, or run:
+
+```bash
+monet-gnome          # opens the GUI when a display is available
+monet-gnome gui
+```
+
+The window has a live preview at the top and four preference groups:
+
+1. **Preview** — light/dark mini windows rendered with the current palette,
+   the active-mode badge, and eight swatches with hex values. Click a swatch to
+   copy its hex to the clipboard.
+2. **Appearance**
+   - **Mode**: Auto (follows GNOME's light/dark preference), Light or Dark.
+     Choosing Light/Dark also sets GNOME's `color-scheme`; returning to Auto
+     restores the original value.
+   - **Scheme**: any of the ten Material schemes, with a short description.
+   - **Seed color**: pick a custom color, or press **Use wallpaper** to go back
+     to deriving the seed from the wallpaper.
+   - **Wallpaper color**: when using the wallpaper seed and several colors
+     were extracted, pick which one drives the palette (the selected swatch
+     shows a check mark). For matugen, this is its `--source-color-index`.
+   - **Palette engine**: Automatic (matugen when available, else built-in),
+     matugen, or Built-in OKLCH.
+   - **Extra contrast**: matugen's contrast adjustment from −1 to 1.
+3. **Apply to** — switches for GTK4/libadwaita, GTK3, modern GTK3 tweaks, Qt,
+   Flatpak, GNOME Shell, GDM login screen, GNOME accent sync and automatic
+   re-theming. Unavailable backends are shown disabled with the reason and the
+   command needed to enable them.
+4. **Status** and **Original look** — status of every backend after the last
+   apply, plus a destructive **Reset…** button that restores your original
+   desktop after confirmation.
+
+Preference changes are saved immediately and refresh the preview; press
+**Apply** (or `Ctrl+Enter`) to theme the desktop. `F5` or **Reload Wallpaper
+Colors** in the menu re-reads the wallpaper. **Reset** removes Monet's CSS,
+Shell theme and optional GDM login theme, and restores GNOME
+accent/theme/color-scheme, the User Themes settings and the Qt environment.
+
+---
+
+## Command line
+
+```bash
+monet-gnome apply                       # build palette + apply to enabled backends
+monet-gnome apply --dry-run             # show what would happen, change nothing
+monet-gnome apply --scheme expressive --mode dark
+monet-gnome apply --seed '#ff5500' --engine builtin
+monet-gnome apply --source-index 1 --contrast 0.3
+monet-gnome apply --wallpaper ~/Pictures/wall.jpg
+monet-gnome apply --no-apply-qt --no-apply-flatpak
+monet-gnome apply --no-apply-shell
+monet-gnome apply --apply-gdm       # theme GDM too (asks for admin approval once)
+monet-gnome apply --json
+
+monet-gnome preview --scheme rainbow --mode light   # terminal palette preview
+monet-gnome preview --seed '#3584e4' --json
+
+monet-gnome set scheme=rainbow mode=auto engine=matugen
+monet-gnome set apply_flatpak=true apply_shell=true --apply
+monet-gnome set apply_gdm=true --apply   # first time asks for admin authorization
+monet-gnome config [--json]
+
+monet-gnome status [--json]             # system, wallpaper, engine, active theme
+monet-gnome schemes                     # all schemes with sample primary colors
+monet-gnome doctor                      # dependency and environment check
+monet-gnome reset [--dry-run]           # undo all Monet changes
+monet-gnome daemon                      # run the watcher in the foreground
+monet-gnome daemon --once               # apply once and exit
+```
+
+`--seed auto` and `--wallpaper auto` return to the defaults. Boolean switches
+use `--flag` / `--no-flag` on `apply` and `key=true|false` with `set`.
+
+---
+
+## How theming works
+
+### GTK4 and libadwaita
+
+Monet inserts a marked block (`/* >>> monet-gnome:start >>> */` …
+`/* <<< monet-gnome:end <<< */`) into `~/.config/gtk-4.0/gtk.css` and
+`~/.config/gtk-4.0/gtk-dark.css`. The block defines the GNOME named colors
+libadwaita and GTK4 apps use (`accent_bg_color`, `accent_fg_color`,
+`window_bg_color`, `view_bg_color`, `headerbar_bg_color`,
+`popover_bg_color`, `card_bg_color`, `dialog_bg_color`, `sidebar_bg_color`,
+`destructive_bg_color`, `success_color`, `warning_color`, etc.) from the
+Material roles and surface containers. Your existing CSS is kept untouched
+before the block. On each apply the block is replaced, never duplicated, and
+reset removes it (deleting the file only if Monet created it and it has no
+other content).
+
+Like stock Adwaita, tab switchers, view switchers (including bottom
+view-switcher bars and libadwaita 1.7's inline view switcher), notebooks and
+tab bars have a background only on the active tab — tinted with the palette
+accent — while inactive tabs stay transparent. Standalone AdwToggleGroup
+segmented controls (for example GNOME Settings' compact option switches) keep
+their stock group track. Dark view backgrounds stay close to window
+backgrounds so apps like Nautilus don't look darker than other libadwaita
+windows. Checked switches use the Material 3 pairing: the palette accent as
+the track background and the on-accent foreground color as the indicator
+(knob), so even light accents stay readable without darkening the track.
+
+Because GTK only reads user CSS when an app starts, Monet asks resident
+long-lived processes (Nautilus, GNOME Software's background service) to quit
+when the CSS changes, so their next window picks up the new colors. If a
+window is open, a small background watcher waits until the last window closes
+and then quits the idle process. Other GTK apps exit with their last window
+and reload automatically on next launch.
+
+### GTK3 (no adw-gtk3 needed)
+
+Monet renders its own GTK3 CSS layer and inserts the same marked block into
+`~/.config/gtk-3.0/gtk.css` and `~/.config/gtk-3.0/gtk-dark.css`. It defines
+both the modern GNOME names and the legacy GTK3 names (`theme_bg_color`,
+`theme_fg_color`, `theme_base_color`, `theme_selected_bg_color`, …) so apps
+work on stock Adwaita or any theme you already use. With **Modern GTK3
+tweaks** enabled it also adds rounded buttons/entries, flat header bars, pill
+scrollbars, cleaner popovers and properly joined linked controls (so header bar
+tab switchers form one segmented control instead of touching rounded pills).
+Checked switches use the same accent track and on-accent indicator as GTK4.
+
+When applying, Monet selects the dark/light variant of the current GTK3 theme
+if one exists (for example `Adwaita` → `Adwaita-dark`, or an installed
+`adw-gtk3` → `adw-gtk3-dark`). The original theme is recorded and restored on
+reset or when the GTK3 switch is turned off. No third-party GTK3 theme is
+required.
+
+### Qt apps
+
+For Qt5/Qt6 apps, Monet sets the standard GTK platform theme:
+
+- writes `QT_QPA_PLATFORMTHEME=gtk3` to
+  `~/.config/environment.d/90-monet-gnome.conf` (so login sessions pick it up),
+- updates the running user manager with `systemctl --user set-environment`
+  when available, and
+- if `adwaita-qt` is installed, also sets `QT_STYLE_OVERRIDE=Adwaita` so Qt
+  widgets use the matching Adwaita widget style instead of Fusion.
+
+Qt apps then follow your GTK colors, fonts and native GTK dialogs. If an app
+was already running before the environment changed, restart it (or log out
+and back in) once. Monet backs up any previous environment file and the
+original values of both variables; reset restores or unsets them exactly.
+
+### Flatpak apps (optional, off by default)
+
+When enabled, Monet runs `flatpak override --user` to grant sandboxed apps
+read-only access to `xdg-config/gtk-3.0` and `xdg-config/gtk-4.0` and sets
+`QT_QPA_PLATFORMTHEME=gtk3` in the Flatpak environment. It snapshots your
+existing Flatpak user overrides first and only reverses what it added on
+reset or when the switch is turned off.
+
+Flatpak apps read the shared GTK CSS when their process starts, so a running
+Flatpak app keeps its previous palette until it is fully restarted (closing
+its last window is not always enough for tray/background apps). Monet lists
+running Flatpak apps in its apply warnings so you know which ones to restart.
+
+### GNOME Shell (User Themes)
+
+Monet generates a complete GNOME Shell stylesheet at
+`~/.local/share/themes/monet-gnome/gnome-shell/gnome-shell.css`. Each apply
+reads the Shell stylesheet installed on your system (`gnome-shell-dark.css`
+or `gnome-shell-light.css` from `gnome-shell-theme.gresource`) and recolors
+its hex colors, CSS color keywords and accent tokens from the active Material
+palette. It does not copy or redistribute GNOME's CSS; the output is
+regenerated from your installed GNOME Shell version on every apply. Overview,
+lock screen, OSD, app switcher, on-screen keyboard and Looking Glass sections
+stay on the dark palette so their light text remains readable, while the
+regular Shell widgets follow the active light/dark mode.
+
+To activate the theme, Monet:
+
+- writes the stylesheet under the standard user theme directory,
+- sets `org.gnome.shell.extensions.user-theme name` to `monet-gnome`
+  (toggling it through `''` if it is already set, because the extension only
+  reloads the stylesheet when the name changes),
+- enables `user-theme@gnome-shell-extensions.gcampax.github.com` in
+  `org.gnome.shell enabled-extensions`, removes it from
+  `disabled-extensions`, and remembers the original lists.
+
+The backend requires the standard **User Themes** extension
+(`gnome-shell-extensions`) and its GSettings schema. If either is missing it is
+reported as *unavailable*; accent sync and all other backends still work.
+If `org.gnome.shell disable-user-extensions` is set, Monet warns that the theme
+will not be visible until user extensions are re-enabled. Turning the Shell
+switch off or resetting removes the generated theme directory and restores
+your original User Themes name and extension lists.
+
+### GDM login screen (optional, off by default)
+
+GDM runs as its own system user and cannot read your home directory, so its
+theme needs a small system-wide helper. Enabling **GDM login screen** (or
+`--apply-gdm`) asks for administrator authorization once through `pkexec` and
+installs:
+
+- `/usr/share/themes/monet-gnome/gnome-shell/gnome-shell.css` — the same
+  generated Shell stylesheet, reusing the system Shell theme assets,
+- a root-owned GNOME Shell extension in
+  `/usr/share/gnome-shell/extensions/monet-gnome-gdm@monetgnome.local` with
+  `session-modes: ["gdm"]`, which loads that stylesheet and reloads it when
+  the file changes,
+- `/usr/share/gdm/dconf/91-monet-gnome`, enabling that extension for the GDM
+  greeter and pointing `picture-uri` / `picture-uri-dark` at a root-readable
+  copy of your wallpaper in `/usr/share/backgrounds/monet-gnome/`,
+- `/usr/local/libexec/monet-gnome-gdm-helper` and the
+  `monet-gnome-gdm.path` + `monet-gnome-gdm.service` systemd units.
+
+It then runs GDM's own `generate-config` / dconf update step. Later applies
+(including automatic wallpaper or dark-mode changes) are queued through a
+user-writable spool in `/var/lib/monet-gnome-gdm/`; the systemd path unit
+picks them up and syncs the login screen without asking for a password again.
+PNG, JPEG, WebP and GIF wallpapers are copied for the login background (the
+type is detected from the file content, so GNOME's extensionless
+`~/.config/background` works too); other formats still theme the login screen
+but leave its background unchanged. If administrator authorization is
+cancelled, GDM is left untouched and the status shows the error; all other
+backends still apply.
+
+Turning the switch off or resetting removes the system theme, extension,
+dconf file, background copy, helper and systemd units, and refreshes GDM's
+compiled dconf configuration. If the helper is installed, removal also runs
+through the automatic sync path without re-prompting.
+
+### GNOME accent color
+
+Monet maps the palette seed to the nearest native GNOME accent preset (blue,
+teal, green, yellow, orange, red, pink, purple, slate) and sets
+`org.gnome.desktop.interface accent-color`. GNOME Shell, Quick Settings and
+apps that use the system accent follow it. The original accent is restored on
+reset or when accent sync is disabled.
+
+### Wallpaper and dark mode
+
+The background engine (`monet-gnome daemon`, run by
+`monet-gnome.service`) watches:
+
+- `org.gnome.desktop.background picture-uri` and `picture-uri-dark`,
+- `org.gnome.desktop.interface color-scheme` (acted on only in Auto mode),
+- the active wallpaper file itself (so replacing the image triggers a refresh),
+- `~/.config/monet-gnome/` for saved preference changes.
+
+Changes are debounced (1.2 s) and then re-applied if **Automatic re-theming**
+is enabled. Logs go to `~/.local/state/monet-gnome/monet-gnome.log`. If the
+configured wallpaper URI points at a GNOME XML wallpaper descriptor, Monet
+resolves its first existing `<filename>` image.
+
+---
+
+## Palette engines
+
+| Engine | When it runs | Notes |
+| --- | --- | --- |
+| `auto` (default) | matugen if installed, otherwise built-in | Falls back with a visible warning if matugen fails |
+| `matugen` | always matugen | Errors clearly if matugen is missing or fails |
+| `builtin` | always the built-in OKLCH generator | Zero external dependencies |
+
+Both engines produce light and dark schemes covering the Material roles
+(primary/secondary/tertiary families, containers, surfaces and surface
+containers, outline, error, inverse and fixed roles) plus semantic success and
+warning colors.
+
+- **matugen v4.2.0** is the preferred engine and implements all ten schemes,
+  the full Material scheme family, `--source-color-index` extraction and
+  `--contrast` tuning. Monet looks for it in `$MONET_MATUGEN`,
+  `~/.local/share/monet-gnome/bin/matugen`, `~/.local/bin/matugen`,
+  `./bin/matugen`, `/usr/local/bin/matugen`, `/usr/bin/matugen` and
+  `/bin/matugen`. It runs with an isolated config at
+  `~/.local/state/monet-gnome/matugen.toml` and its own cache directory.
+- **Built-in OKLCH engine** generates all ten schemes from OKLab/OKLCH color
+  math and extracts wallpaper colors with GdkPixbuf + k-means clustering. It
+  is used automatically when matugen is absent (or with `--no-matugen`).
+
+### Schemes
+
+| Key | Name | Character |
+| --- | --- | --- |
+| `tonal-spot` | Tonal spot | Calm, balanced Material default |
+| `vibrant` | Vibrant | Higher chroma, livelier accents |
+| `expressive` | Expressive | Playful shifted hues, vivid accents |
+| `content` | Content | Keeps more of the wallpaper's character |
+| `fidelity` | Fidelity | Closest match to the wallpaper colors |
+| `rainbow` | Rainbow | Spreads the seed hue across the spectrum |
+| `fruit-salad` | Fruit salad | Bold, contrasting combinations |
+| `monochrome` | Monochrome | Grayscale surfaces and accents |
+| `neutral` | Neutral | Muted, almost gray tones |
+| `smart` | Smart | Lets the engine pick a suitable scheme |
+
+---
+
+## Settings, state and files
+
+Preferences live in `~/.config/monet-gnome/config.json`:
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `mode` | `auto` | `auto`, `light` or `dark` |
+| `scheme` | `tonal-spot` | one of the ten scheme keys |
+| `engine` | `auto` | `auto`, `matugen` or `builtin` |
+| `seed` | `auto` | `auto` (wallpaper) or `#rrggbb` |
+| `source_index` | `0` | which extracted wallpaper color to use (0–7) |
+| `contrast` | `0.0` | matugen contrast adjustment (−1.0 to 1.0) |
+| `wallpaper` | `""` | optional explicit wallpaper path instead of GNOME's |
+| `apply_gtk4` | `true` | write GTK4/libadwaita CSS |
+| `apply_gtk3` | `true` | write GTK3 CSS and pick light/dark theme variant |
+| `modern_gtk3` | `true` | add rounded/modern GTK3 tweaks |
+| `apply_qt` | `true` | set Qt GTK platform theme environment |
+| `apply_flatpak` | `false` | share GTK config and Qt env with Flatpak |
+| `apply_shell` | `true` | generate and enable the GNOME Shell user theme |
+| `apply_gdm` | `false` | theme the GDM login screen via the privileged helper |
+| `sync_accent` | `true` | set GNOME accent to the nearest preset |
+| `auto_apply` | `true` | daemon re-themes on changes |
+
+Monet stores state in `~/.local/state/monet-gnome/`:
+
+- `state.json` — original GSettings values (including accent, color scheme,
+  GTK theme, User Themes name and Shell extension lists), Qt/Flatpak snapshots,
+  the GDM install record, file list and the last apply summary.
+- `backup/` — backups of files it modified (such as an existing Qt env file or
+  an existing user theme stylesheet).
+- `matugen.toml` and `matugen-xdg/` — isolated matugen configuration.
+- `monet-gnome.log` — background daemon log.
+
+Its cache lives in `~/.cache/monet-gnome/`.
+
+---
+
+## Reset and uninstall
+
+Reset within the GUI or with:
+
+```bash
+monet-gnome reset
+```
+
+Reset removes every Monet CSS block (preserving the rest of your CSS),
+deletes the generated GNOME Shell user theme, removes the optional GDM
+login-screen theme and helper, restores the original GNOME accent color,
+`gtk-theme`, `color-scheme`, the User Themes name and Shell extension lists,
+restores the Qt environment file and unsets/reverts the environment variables,
+reverts Flatpak overrides, and clears its stored originals. Your saved
+preferences in `config.json` are kept.
+
+Uninstall:
+
+```bash
+./uninstall.sh             # asks whether to restore your original look first
+./uninstall.sh --reset -y  # restore the original look, then remove files
+./uninstall.sh --no-reset  # remove app files only; CSS/settings stay
+./uninstall.sh --purge     # also delete config, state and backups
+```
+
+`uninstall.sh` stops and disables `monet-gnome.service` first, then removes the
+package, launcher, desktop entry, icon, AppStream metadata, unit file and any
+bundled matugen binary. With the default reset it also removes the generated
+Shell theme and restores your User Themes settings. Reinstall later and run
+`monet-gnome reset` if you leave Monet changes in place with `--no-reset`.
+
+---
+
+## Development
+
+The source layout:
+
+```
+monet_gnome/        Python package (engine, backends, CLI, GUI)
+data/               icon, desktop entry, AppStream metadata, systemd unit
+bin/monet-gnome     launcher (works from the checkout and when installed)
+tests/              unit and integration tests
+install.sh          installer
+uninstall.sh        uninstaller
+```
+
+Run the tests:
+
+```bash
+python3 -m unittest discover -s tests -t .
+```
+
+The tests use isolated temporary XDG directories and the in-memory GSettings
+backend, and mock systemd/Flatpak/GDM side effects so they never touch your
+real desktop. `tests/test_e2e.py` runs every scheme in light and dark mode
+through the real engine and asserts the GTK4, GTK3, Shell, Qt, accent and
+Flatpak outputs, every boolean option, the daemon flow and the CLI, including
+reset restoration. `tests/test_gdm.py` exercises the GDM helper against a
+temporary fake filesystem root, including staged installs, spool sync,
+removal, validation and failure handling. Tests that need matugen are skipped when no binary is found; set
+`MONET_MATUGEN=/path/to/matugen` to run them and exercise real matugen
+generation. Shell stylesheet tests validate the generated CSS with GNOME
+Shell's own St stylesheet loader when `gjs` and the Mutter/St typelibs are
+installed, and skip that check otherwise. Compile check:
+
+```bash
+python3 -m py_compile monet_gnome/*.py
+```
+
+---
+
+## Design notes and limitations
+
+- **Native app, not a Mutter patch.** Mutter is only a compositor; it cannot
+  recolor GTK/Qt apps. Monet themes through user CSS, GNOME settings, a
+  generated user theme and Qt platform theme environment variables, which works
+  across stock GNOME without patching the compositor or maintaining a custom
+  GNOME Shell extension.
+- **GNOME Shell** theming uses GNOME's standard **User Themes** extension: Monet
+  generates the stylesheet from your installed Shell theme and selects it
+  through the extension's GSettings. If the extension or its schema is missing,
+  the Shell backend is unavailable and only the synchronized accent color
+  applies. Because the Shell only reloads a user theme when its name changes,
+  each apply briefly toggles the name to pick up the new stylesheet.
+- Apps that hard-code their own colors (or ignore GTK named colors) will not
+  change; libadwaita and GTK apps that respect GNOME's named colors do.
+- GTK reloads user CSS when an app starts. Running GTK apps may keep their old
+  palette until restarted; idle resident apps (Nautilus, GNOME Software) are
+  refreshed automatically (or after their last open window closes). A window
+  that is already open keeps its old colors until it is closed and reopened.
+  Flatpak apps must be fully restarted
+  to load new shared CSS. Qt apps read the platform theme environment when
+  they start, and the systemd user environment update covers apps launched by
+  the session manager.
+- **GDM login-screen theming** requires a one-time administrator authorization
+  to install its root helper and systemd sync units. It is implemented as a
+  root-owned GNOME Shell extension in GDM session mode plus a GDM dconf
+  keyfile; it does not patch GDM or GNOME Shell. Unsupported wallpaper formats
+  (for example SVG) leave the login background untouched. If systemd system
+  units are unavailable, subsequent GDM updates ask for `pkexec`
+  authorization again.
+- The matugen binary is an external GPL-2.0 program downloaded from its
+  official GitHub release at install time; it is not vendored or linked into
+  this repository. Monet itself is MIT licensed.
+
+---
+
+## License
+
+Monet GNOME is released under the [MIT License](LICENSE).
+
+It can optionally use [matugen](https://github.com/InioX/matugen) by InioX,
+licensed under GPL-2.0, as a separate executable.
