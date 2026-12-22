@@ -1,0 +1,185 @@
+"""Shared test environment: isolated XDG dirs, memory GSettings, test wallpapers."""
+
+from __future__ import annotations
+
+import atexit
+import os
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+
+TEST_ROOT = Path(tempfile.mkdtemp(prefix="monet-gnome-tests-"))
+atexit.register(lambda: shutil.rmtree(TEST_ROOT, ignore_errors=True))
+
+# These must be set before monet_gnome.paths is imported anywhere.
+os.environ["XDG_CONFIG_HOME"] = str(TEST_ROOT / "config")
+os.environ["XDG_DATA_HOME"] = str(TEST_ROOT / "data")
+os.environ["XDG_STATE_HOME"] = str(TEST_ROOT / "state")
+os.environ["XDG_CACHE_HOME"] = str(TEST_ROOT / "cache")
+os.environ["GSETTINGS_BACKEND"] = "memory"
+os.environ["NO_COLOR"] = "1"
+
+import gi  # noqa: E402
+
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import GdkPixbuf, Gio, GLib  # noqa: E402
+
+from monet_gnome import backends, engine, gsettings, paths, shell_theme  # noqa: E402
+
+WALLPAPER = TEST_ROOT / "wallpaper.png"
+WALLPAPER_ALT = TEST_ROOT / "wallpaper-alt.png"
+
+SHELL_SCHEMA_DIR = (
+    paths.DATA_HOME
+    / "gnome-shell"
+    / "extensions"
+    / backends.USER_THEME_EXTENSION
+    / "schemas"
+)
+
+_USER_THEME_SCHEMA_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="org.gnome.shell.extensions.user-theme"
+          path="/org/gnome/shell/extensions/user-theme/">
+    <key name="name" type="s">
+      <default>''</default>
+      <summary>User theme name</summary>
+      <description>Name of the GNOME Shell user theme.</description>
+    </key>
+  </schema>
+</schemalist>
+"""
+
+
+def _install_user_theme_schema() -> bool:
+    compiler = shutil.which("glib-compile-schemas")
+    if compiler is None:
+        return False
+    SHELL_SCHEMA_DIR.mkdir(parents=True, exist_ok=True)
+    xml = SHELL_SCHEMA_DIR / f"{backends.USER_THEME_SCHEMA}.gschema.xml"
+    xml.write_text(_USER_THEME_SCHEMA_XML, encoding="utf-8")
+    result = subprocess.run(
+        [compiler, "--strict", str(SHELL_SCHEMA_DIR)],
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(f"could not compile fixture schema: {result.stderr.strip()}")
+    return True
+
+
+SHELL_SCHEMA_READY = _install_user_theme_schema()
+
+
+def _write_wallpaper(
+    path: Path, bands: list[tuple[int, int, int]], width: int = 96, height: int = 64
+) -> None:
+    data = bytearray(width * height * 3)
+    band_width = width / len(bands)
+    for y in range(height):
+        for x in range(width):
+            index = min(len(bands) - 1, int(x / band_width))
+            red, green, blue = bands[index]
+            # Subtle vertical gradient so the image is not flat.
+            factor = 0.82 + 0.30 * (y / max(1, height - 1))
+            offset = (y * width + x) * 3
+            data[offset] = max(0, min(255, int(red * factor)))
+            data[offset + 1] = max(0, min(255, int(green * factor)))
+            data[offset + 2] = max(0, min(255, int(blue * factor)))
+    pixbuf = GdkPixbuf.Pixbuf.new_from_bytes(
+        GLib.Bytes.new(bytes(data)),
+        GdkPixbuf.Colorspace.RGB,
+        False,
+        8,
+        width,
+        height,
+        width * 3,
+    )
+    pixbuf.savev(str(path), "png", [], [])
+
+
+def _build_assets() -> None:
+    _write_wallpaper(WALLPAPER, [(64, 158, 47), (47, 111, 208), (224, 122, 42)])
+    _write_wallpaper(WALLPAPER_ALT, [(186, 40, 120), (40, 186, 180), (220, 190, 40)])
+
+
+_build_assets()
+
+
+def _has_key(settings: Gio.Settings, key: str) -> bool:
+    schema = settings.props.settings_schema
+    return schema is not None and schema.has_key(key)
+
+
+def _interface_set(key: str, value: str) -> None:
+    settings = Gio.Settings.new("org.gnome.desktop.interface")
+    if _has_key(settings, key):
+        settings.set_string(key, value)
+    Gio.Settings.sync()
+
+
+def _background_set(key: str, value: str) -> None:
+    settings = Gio.Settings.new("org.gnome.desktop.background")
+    if _has_key(settings, key):
+        settings.set_string(key, value)
+    Gio.Settings.sync()
+
+
+def reset_environment() -> None:
+    """Fresh config/state/cache dirs and deterministic desktop settings."""
+    for directory in (paths.CONFIG_DIR, paths.STATE_DIR, paths.CACHE_DIR):
+        shutil.rmtree(directory, ignore_errors=True)
+    # Files Monet writes live directly under CONFIG_HOME as well.
+    for name in ("gtk-3.0", "gtk-4.0", "environment.d"):
+        shutil.rmtree(paths.CONFIG_HOME / name, ignore_errors=True)
+    # Generated GNOME Shell user themes live under DATA_HOME/themes.
+    shutil.rmtree(shell_theme.theme_root(), ignore_errors=True)
+    paths.ensure_directories()
+    engine._SOURCE_COLOR_CACHE.clear()
+    # Clear cached GSettings wrappers and stylesheet caches.
+    gsettings.clear_cache()
+    shell_theme.clear_cache()
+
+    _interface_set("color-scheme", "default")
+    _interface_set("gtk-theme", "Adwaita")
+    _interface_set("accent-color", "blue")
+    _background_set("picture-uri", WALLPAPER.as_uri())
+    _background_set("picture-uri-dark", WALLPAPER.as_uri())
+
+    if gsettings.has_key(backends.SHELL_SCHEMA, "enabled-extensions"):
+        gsettings.set_strv(backends.SHELL_SCHEMA, "enabled-extensions", [])
+    if gsettings.has_key(backends.SHELL_SCHEMA, "disabled-extensions"):
+        gsettings.set_strv(backends.SHELL_SCHEMA, "disabled-extensions", [])
+    if gsettings.has_key(backends.SHELL_SCHEMA, "disable-user-extensions"):
+        settings = gsettings._settings(backends.SHELL_SCHEMA)
+        if settings is not None:
+            settings.set_boolean("disable-user-extensions", False)
+            gsettings.sync()
+    if SHELL_SCHEMA_READY:
+        gsettings.set_string(
+            backends.USER_THEME_SCHEMA,
+            "name",
+            "",
+            schema_dir=SHELL_SCHEMA_DIR,
+        )
+
+
+def patch_user_systemd(testcase) -> tuple[object, object]:
+    """Avoid touching the real systemd user environment or desktop apps from tests."""
+    from unittest import mock
+
+    from monet_gnome import apps
+
+    environment_patch = mock.patch.object(backends, "_user_manager_environment", return_value={})
+    update_patch = mock.patch.object(
+        backends, "_update_user_manager_environment", return_value=(True, "")
+    )
+    apps_patch = mock.patch.object(apps, "refresh_resident_apps", return_value=("", []))
+    env_mock = environment_patch.start()
+    update_mock = update_patch.start()
+    apps_patch.start()
+    testcase.addCleanup(environment_patch.stop)
+    testcase.addCleanup(update_patch.stop)
+    testcase.addCleanup(apps_patch.stop)
+    return env_mock, update_mock
