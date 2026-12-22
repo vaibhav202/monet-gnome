@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Monet
+GenericName=Material You Theme Manager
+Comment=Material You theming for GNOME — GTK4, GTK3, Qt, Flatpak and GNOME Shell
+Exec=monet-gnome gui
+Icon=io.github.monetgnome.Monet
+Terminal=false
+Categories=Settings;DesktopSettings;GTK;
+Keywords=theme;material;monet;wallpaper;colors;appearance;gtk;gtk3;gtk4;qt;flatpak;accent;shell;gnome-shell;
+StartupNotify=true
+StartupWMClass=io.github.monetgnome.Monet
