@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Monet GNOME uninstaller — stops the background service, optionally resets
 # the desktop to its original look (including the generated GNOME Shell user
-# theme, optional GDM login theme and User Themes settings), and removes
-# installed application files.
+# theme and Monet's Shell extension, optional GDM login theme and User Themes
+# settings), and removes installed application files.
 set -euo pipefail
 
 APP_ID="io.github.monetgnome.Monet"
@@ -19,9 +19,10 @@ icon, desktop entry, AppStream metadata, systemd unit and bundled matugen.
 
 Options:
   --reset         Reset the desktop look (remove Monet CSS, the generated
-                  GNOME Shell theme, optional GDM login theme/helper, restore
-                  GNOME accent/theme/color-scheme, User Themes name/extension
-                  lists and Qt env) before removing files.
+                  GNOME Shell theme and Monet's Shell extension, optional GDM
+                  login theme/helper, restore GNOME accent/theme/color-scheme,
+                  User Themes name/extension lists and Qt env) before removing
+                  files.
   --no-reset      Leave the current theme in place (CSS blocks, Shell theme and backups stay).
   --yes, -y       Don't ask questions; combined with the default it resets.
   --purge         Also delete Monet's config, state and backups.
