@@ -78,6 +78,18 @@ SWITCH_CONFIG = (
         "Shares the GTK config folders and Qt platform env with sandboxed apps",
     ),
     (
+        "apply_ptyxis",
+        "ptyxis",
+        "Ptyxis terminal",
+        "Generates a Monet ANSI palette and selects it in your Ptyxis profiles",
+    ),
+    (
+        "apply_zed",
+        "zed",
+        "Zed editor",
+        "Generates a native Monet light/dark theme family and selects it in Zed",
+    ),
+    (
         "apply_shell",
         "shell",
         "GNOME Shell",
