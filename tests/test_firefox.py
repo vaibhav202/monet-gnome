@@ -7,7 +7,7 @@ import unittest
 from unittest import mock
 
 from tests.common import HOME_DIR, reset_environment
-from monet_gnome import firefox
+from monet_gnome import firefox, paths
 from monet_gnome.palette import build_builtin_palette
 from monet_gnome.state import State
 from monet_gnome.theme_document import ThemeDocument
@@ -107,6 +107,24 @@ class FirefoxTests(unittest.TestCase):
             [relative, absolute, install_default],
         )
         self.assertEqual(firefox.profiles(), found)
+
+    def test_profiles_discovers_xdg_config_root(self) -> None:
+        shutil.rmtree(HOME_DIR / ".mozilla", ignore_errors=True)
+        xdg_base = paths.CONFIG_HOME / "mozilla" / "firefox"
+        profile = xdg_base / "xdg.default-esr"
+        profile.mkdir(parents=True)
+        (xdg_base / "profiles.ini").write_text(
+            "[Profile0]\n"
+            "Name=default-esr\n"
+            "IsRelative=1\n"
+            "Path=xdg.default-esr\n"
+            "Default=1\n",
+            encoding="utf-8",
+        )
+        self.addCleanup(shutil.rmtree, paths.CONFIG_HOME / "mozilla", True)
+
+        self.assertIn(xdg_base, firefox.profile_bases())
+        self.assertEqual(firefox.profiles(), [profile])
 
     def test_profiles_discovers_flatpak_and_snap_roots(self) -> None:
         shutil.rmtree(HOME_DIR / ".mozilla", ignore_errors=True)
