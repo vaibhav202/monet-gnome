@@ -6,11 +6,11 @@ Qt, Flatpak apps, the GNOME Shell and optionally the GDM login screen** to
 match — with a clean libadwaita control center, a background engine that
 re-themes automatically, and a one-step reset back to your original look.
 
-- **Native GTK4 / libadwaita app**, not a desktop GNOME Shell extension or a
-  patched Mutter. GNOME Shell theming is delivered as a generated user theme
-  loaded by the standard *User Themes* extension (`gnome-shell-extensions`),
-  which Monet enables for you when needed. Optional GDM login-screen theming
-  uses a tiny root-owned extension enabled only in GDM's greeter session.
+- **Native GTK4 / libadwaita app**, not a patched Mutter or a large Shell
+  extension. GNOME Shell theming is delivered as a generated user theme loaded
+  by Monet's own tiny per-user Shell extension, which stays active on both the
+  desktop and the lock screen. Optional GDM login-screen theming uses a
+  separate root-owned extension enabled only in GDM's greeter session.
 - **Self-contained GTK3 theming**: Monet generates and serves its own GTK3 CSS
   layer on stock Adwaita (or on whatever GTK3 theme you already use). No
   `adw-gtk3` dependency.
@@ -37,7 +37,7 @@ re-themes automatically, and a one-step reset back to your original look.
 - **Status panel** — shows exactly what the last Apply did for each backend.
 - **Non-destructive** — CSS is inserted as marked blocks and your own CSS and
   existing Qt environment files are preserved. The Shell theme is a separate
-  user theme, so your previous User Themes selection and extension lists are
+  user theme, so Monet's extension and your previous Shell extension lists are
   restored on reset. Reset removes only Monet's changes and restores the
   original GSettings.
 - **Auto re-theming** — an optional `systemd --user` service watches wallpaper
@@ -61,9 +61,12 @@ re-themes automatically, and a one-step reset back to your original look.
   enough; `adw-gtk3` is *not* required.
 - **GNOME Shell theming**: the system Shell stylesheet
   (`/usr/share/gnome-shell/gnome-shell-theme.gresource`, shipped with GNOME
-  Shell) and the standard **User Themes** extension with its GSettings schema
-  (package `gnome-shell-extensions`). If either is missing the Shell backend is
-  reported as unavailable and the rest of Monet still works.
+  Shell). Monet installs its own tiny per-user Shell extension and enables it
+  for the desktop and lock screen; the standard *User Themes* extension
+  (`gnome-shell-extensions`) is optional and used only as an immediate-reload
+  bridge while an existing session is still running. If the Shell stylesheet
+  is missing the Shell backend is reported as unavailable and the rest of
+  Monet still works.
 - Optional: Qt GTK platform theme (`qt6-gtk-platformtheme` /
   `qt5-gtk-platformtheme`; `adwaita-qt6` for the Adwaita widget style).
 - Optional: Flatpak, and a working `systemctl --user` session for the daemon
@@ -78,13 +81,13 @@ Debian / Ubuntu package hints:
 
 ```bash
 sudo apt install python3 python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 \
-  libgtk-3-0t64 gnome-shell-extensions \
-  qt6-gtk-platformtheme adwaita-qt6 flatpak
+  libgtk-3-0t64 qt6-gtk-platformtheme adwaita-qt6 flatpak
 ```
 
 Fedora / Arch: install the equivalents — `python3-gobject`, `gtk4`,
-`libadwaita`, `gtk3`, `gnome-shell-extensions`, a Qt GTK platform theme
-package, `adwaita-qt6` (optional) and `flatpak` (optional).
+`libadwaita`, `gtk3`, a Qt GTK platform theme package, `adwaita-qt6`
+(optional) and `flatpak` (optional). The *User Themes* package
+(`gnome-shell-extensions`) is optional.
 
 ---
 
@@ -185,8 +188,9 @@ The window has a live preview at the top and four preference groups:
 Preference changes are saved immediately and refresh the preview; press
 **Apply** (or `Ctrl+Enter`) to theme the desktop. `F5` or **Reload Wallpaper
 Colors** in the menu re-reads the wallpaper. **Reset** removes Monet's CSS,
-Shell theme and optional GDM login theme, and restores GNOME
-accent/theme/color-scheme, the User Themes settings and the Qt environment.
+Shell theme, Shell extension and optional GDM login theme, and restores GNOME
+accent/theme/color-scheme, the Shell extension lists, User Themes settings and
+the Qt environment.
 
 ---
 
@@ -306,7 +310,7 @@ Flatpak app keeps its previous palette until it is fully restarted (closing
 its last window is not always enough for tray/background apps). Monet lists
 running Flatpak apps in its apply warnings so you know which ones to restart.
 
-### GNOME Shell (User Themes)
+### GNOME Shell
 
 Monet generates a complete GNOME Shell stylesheet at
 `~/.local/share/themes/monet-gnome/gnome-shell/gnome-shell.css`. Each apply
@@ -319,23 +323,33 @@ lock screen, OSD, app switcher, on-screen keyboard and Looking Glass sections
 stay on the dark palette so their light text remains readable, while the
 regular Shell widgets follow the active light/dark mode.
 
-To activate the theme, Monet:
+To activate the theme, Monet installs its own tiny extension
+(`~/.local/share/gnome-shell/extensions/monet-gnome-shell@monetgnome.local/`)
+and:
 
 - writes the stylesheet under the standard user theme directory,
-- sets `org.gnome.shell.extensions.user-theme name` to `monet-gnome`
-  (toggling it through `''` if it is already set, because the extension only
-  reloads the stylesheet when the name changes),
-- enables `user-theme@gnome-shell-extensions.gcampax.github.com` in
-  `org.gnome.shell enabled-extensions`, removes it from
-  `disabled-extensions`, and remembers the original lists.
+- declares `session-modes: ["user", "unlock-dialog"]`, so the lock screen keeps
+  the Monet stylesheet instead of falling back to default Adwaita,
+- watches the generated stylesheet and calls `Main.setThemeStylesheet()` /
+  `Main.loadTheme()` whenever the engine rewrites it,
+- re-applies Monet's stylesheet if the optional *User Themes* extension
+  changes state and clears the Shell theme,
+- enables Monet's extension in `org.gnome.shell enabled-extensions`, removes
+  it from `disabled-extensions`, and remembers the original lists.
 
-The backend requires the standard **User Themes** extension
-(`gnome-shell-extensions`) and its GSettings schema. If either is missing it is
-reported as *unavailable*; accent sync and all other backends still work.
-If `org.gnome.shell disable-user-extensions` is set, Monet warns that the theme
-will not be visible until user extensions are re-enabled. Turning the Shell
-switch off or resetting removes the generated theme directory and restores
-your original User Themes name and extension lists.
+Monet also keeps the standard **User Themes** extension enabled and set to
+`monet-gnome` when its schema is installed, as an optional bridge so an
+already-running session picks up the theme immediately. If *User Themes* is
+not installed, nothing is missing: Monet's own extension takes over on the
+next login. If `org.gnome.shell disable-user-extensions` is set, Monet warns
+that the theme will not be visible until user extensions are re-enabled.
+
+GNOME Shell only scans extension directories at startup, so the first apply
+(and any apply that updates the extension's files) warns you to **log out and
+back in once**. After that, stylesheet updates reload live without a logout.
+Turning the Shell switch off or resetting removes the generated theme and
+Monet's extension files and restores your original extension lists and
+User Themes name.
 
 ### GDM login screen (optional, off by default)
 
@@ -467,7 +481,7 @@ Monet stores state in `~/.local/state/monet-gnome/`:
   GTK theme, User Themes name and Shell extension lists), Qt/Flatpak snapshots,
   the GDM install record, file list and the last apply summary.
 - `backup/` — backups of files it modified (such as an existing Qt env file or
-  an existing user theme stylesheet).
+  an existing user theme stylesheet or Shell extension file).
 - `matugen.toml` and `matugen-xdg/` — isolated matugen configuration.
 - `monet-gnome.log` — background daemon log.
 
@@ -484,12 +498,12 @@ monet-gnome reset
 ```
 
 Reset removes every Monet CSS block (preserving the rest of your CSS),
-deletes the generated GNOME Shell user theme, removes the optional GDM
-login-screen theme and helper, restores the original GNOME accent color,
-`gtk-theme`, `color-scheme`, the User Themes name and Shell extension lists,
-restores the Qt environment file and unsets/reverts the environment variables,
-reverts Flatpak overrides, and clears its stored originals. Your saved
-preferences in `config.json` are kept.
+deletes the generated GNOME Shell user theme and Monet's Shell extension,
+removes the optional GDM login-screen theme and helper, restores the original
+GNOME accent color, `gtk-theme`, `color-scheme`, the User Themes name and
+Shell extension lists, restores the Qt environment file and unsets/reverts the
+environment variables, reverts Flatpak overrides, and clears its stored
+originals. Your saved preferences in `config.json` are kept.
 
 Uninstall:
 
@@ -503,8 +517,9 @@ Uninstall:
 `uninstall.sh` stops and disables `monet-gnome.service` first, then removes the
 package, launcher, desktop entry, icon, AppStream metadata, unit file and any
 bundled matugen binary. With the default reset it also removes the generated
-Shell theme and restores your User Themes settings. Reinstall later and run
-`monet-gnome reset` if you leave Monet changes in place with `--no-reset`.
+Shell theme and Monet's Shell extension and restores your User Themes settings.
+Reinstall later and run `monet-gnome reset` if you leave Monet changes in place
+with `--no-reset`.
 
 ---
 
@@ -551,14 +566,16 @@ python3 -m py_compile monet_gnome/*.py
 - **Native app, not a Mutter patch.** Mutter is only a compositor; it cannot
   recolor GTK/Qt apps. Monet themes through user CSS, GNOME settings, a
   generated user theme and Qt platform theme environment variables, which works
-  across stock GNOME without patching the compositor or maintaining a custom
-  GNOME Shell extension.
-- **GNOME Shell** theming uses GNOME's standard **User Themes** extension: Monet
-  generates the stylesheet from your installed Shell theme and selects it
-  through the extension's GSettings. If the extension or its schema is missing,
-  the Shell backend is unavailable and only the synchronized accent color
-  applies. Because the Shell only reloads a user theme when its name changes,
-  each apply briefly toggles the name to pick up the new stylesheet.
+  across stock GNOME without patching the compositor. The only Shell-side code
+  is a small per-user extension that loads Monet's stylesheet on the desktop
+  and lock screen; optional *User Themes* is supported as a reload bridge.
+- **GNOME Shell** theming uses Monet's own per-user extension: Monet generates
+  the stylesheet from your installed Shell theme and the extension sets it as
+  the Shell theme in both `user` and `unlock-dialog` session modes. If the
+  installed Shell stylesheet is missing, the Shell backend is unavailable and
+  only the synchronized accent color applies. The extension monitors the
+  stylesheet and reloads it on every apply, and re-applies it if *User Themes*
+  clears the theme when it changes state.
 - Apps that hard-code their own colors (or ignore GTK named colors) will not
   change; libadwaita and GTK apps that respect GNOME's named colors do.
 - GTK reloads user CSS when an app starts. Running GTK apps may keep their old
