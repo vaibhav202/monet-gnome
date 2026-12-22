@@ -29,6 +29,8 @@ class Config:
     apply_gtk3: bool = True
     apply_qt: bool = True
     apply_flatpak: bool = False
+    apply_ptyxis: bool = True
+    apply_zed: bool = True
     apply_shell: bool = True
     apply_gdm: bool = False
     sync_accent: bool = True
@@ -55,6 +57,8 @@ class Config:
             "apply_gtk3",
             "apply_qt",
             "apply_flatpak",
+            "apply_ptyxis",
+            "apply_zed",
             "apply_shell",
             "apply_gdm",
             "sync_accent",
