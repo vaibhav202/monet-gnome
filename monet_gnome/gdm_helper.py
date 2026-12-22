@@ -1,0 +1,677 @@
+#!/usr/bin/env python3
+"""Privileged helper for Monet GNOME's optional GDM login-screen theming.
+
+The user-level app can read the generated GNOME Shell stylesheet and wallpaper
+but cannot write to ``/usr/share`` or run GDM's dconf compiler.  This helper is
+self-contained (standard library only) so it can be executed directly by root,
+by ``pkexec`` during the one-time install, or by the installed
+``monet-gnome-gdm.service`` systemd unit for later wallpaper/theme updates.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as _dt
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any
+
+THEME_NAME = "monet-gnome"
+EXTENSION_UUID = "monet-gnome-gdm@monetgnome.local"
+SHELL_VERSIONS = ["45", "46", "47", "48", "49", "50"]
+DCONF_MARKER = "Managed by Monet GNOME"
+
+# Absolute paths inside the target root (which defaults to "/").
+THEME_DIR = "/usr/share/themes/monet-gnome"
+THEME_CSS = "/usr/share/themes/monet-gnome/gnome-shell/gnome-shell.css"
+EXTENSION_DIR = f"/usr/share/gnome-shell/extensions/{EXTENSION_UUID}"
+DCONF_DIR = "/usr/share/gdm/dconf"
+DCONF_FILE = "/usr/share/gdm/dconf/91-monet-gnome"
+BACKGROUND_DIR = "/usr/share/backgrounds/monet-gnome"
+GENERATE_CONFIG = "/usr/share/gdm/generate-config"
+HELPER_PATH = "/usr/local/libexec/monet-gnome-gdm-helper"
+SPOOL_DIR = "/var/lib/monet-gnome-gdm"
+REQUEST_FILE = "request.json"
+STATUS_DIR = "/run/monet-gnome-gdm"
+STATUS_FILE = "/run/monet-gnome-gdm/status.json"
+SYSTEMD_DIR = "/etc/systemd/system"
+PATH_UNIT = "monet-gnome-gdm.path"
+SERVICE_UNIT = "monet-gnome-gdm.service"
+
+MAX_CSS_BYTES = 8 * 1024 * 1024
+MAX_WALLPAPER_BYTES = 64 * 1024 * 1024
+WALLPAPER_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp", ".gif")
+
+EXTENSION_JS = """\
+// Managed by Monet GNOME. Do not edit.
+import Gio from 'gi://Gio';
+
+import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
+
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+
+const STYLESHEET = '/usr/share/themes/monet-gnome/gnome-shell/gnome-shell.css';
+
+export default class MonetGdmTheme extends Extension {
+    enable() {
+        this._file = Gio.File.new_for_path(STYLESHEET);
+        if (!this._file.query_exists(null))
+            return;
+
+        Main.setThemeStylesheet(STYLESHEET);
+        Main.loadTheme();
+        this._applied = true;
+
+        const directory = this._file.get_parent();
+        this._monitor = directory.monitor_directory(
+            Gio.FileMonitorFlags.WATCH_MOVES, null);
+        this._monitorId = this._monitor.connect('changed', (_monitor, file) => {
+            if (file && file.get_basename() === 'gnome-shell.css' &&
+                this._file && this._file.query_exists(null))
+                Main.loadTheme();
+        });
+    }
+
+    disable() {
+        if (this._monitorId) {
+            this._monitor.disconnect(this._monitorId);
+            this._monitorId = 0;
+        }
+        this._monitor?.cancel();
+        this._monitor = null;
+        this._file = null;
+
+        if (!this._applied)
+            return;
+        this._applied = false;
+        Main.setThemeStylesheet(null);
+        Main.loadTheme();
+    }
+}
+"""
+
+PATH_UNIT_TEXT = """\
+[Unit]
+Description=Watch for Monet GNOME login-screen theme updates
+
+[Path]
+PathChanged=/var/lib/monet-gnome-gdm/request.json
+Unit=monet-gnome-gdm.service
+
+[Install]
+WantedBy=multi-user.target
+"""
+
+SERVICE_UNIT_TEMPLATE = """\
+[Unit]
+Description=Sync Monet GNOME theme to the GDM login screen
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart={python} {helper} sync
+"""
+
+
+def _service_unit_text() -> str:
+    python = sys.executable or "/usr/bin/python3"
+    if not python.startswith(("/bin/", "/usr/")):
+        python = "/usr/bin/python3"
+    return SERVICE_UNIT_TEMPLATE.format(python=python, helper=HELPER_PATH)
+
+
+# ---------------------------------------------------------------------------
+# Path and validation helpers
+
+
+def _p(root: Path, absolute: str) -> Path:
+    return root / absolute.lstrip("/")
+
+
+def _now() -> str:
+    return _dt.datetime.now().isoformat(timespec="seconds")
+
+
+def _atomic_write(path: Path, data: bytes | str, mode: int = 0o644) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if isinstance(data, str):
+        data = data.encode("utf-8")
+    descriptor, temporary = tempfile.mkstemp(
+        dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp"
+    )
+    try:
+        with os.fdopen(descriptor, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(temporary, mode)
+        os.replace(temporary, path)
+    finally:
+        try:
+            os.unlink(temporary)
+        except FileNotFoundError:
+            pass
+
+
+def _read_regular(path: Path, limit: int) -> bytes:
+    flags = os.O_RDONLY | os.O_CLOEXEC
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    try:
+        descriptor = os.open(path, flags)
+    except FileNotFoundError as error:
+        raise ValueError(f"missing file: {path.name}") from error
+    except OSError as error:
+        raise ValueError(f"cannot read {path.name}: {error.strerror or error}") from error
+    try:
+        info = os.fstat(descriptor)
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError(f"not a regular file: {path.name}")
+        if info.st_size > limit:
+            raise ValueError(f"file too large: {path.name}")
+        with os.fdopen(descriptor, "rb") as handle:
+            descriptor = -1
+            data = handle.read(limit + 1)
+    finally:
+        if descriptor >= 0:
+            os.close(descriptor)
+    if len(data) > limit:
+        raise ValueError(f"file too large: {path.name}")
+    return data
+
+
+def _clean_name(value: Any, *, what: str) -> str:
+    if (
+        not isinstance(value, str)
+        or not value
+        or len(value) > 128
+        or value in (".", "..")
+        or not re.fullmatch(r"[A-Za-z0-9._-]+", value)
+    ):
+        raise ValueError(f"invalid {what} name")
+    return value
+
+
+def _load_request(directory: Path) -> dict[str, Any]:
+    raw = _read_regular(directory / REQUEST_FILE, 64 * 1024)
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise ValueError(f"invalid request.json: {error}") from error
+    if not isinstance(data, dict):
+        raise ValueError("request.json must contain an object")
+    action = data.get("action", "apply")
+    if action not in ("apply", "remove"):
+        raise ValueError("unknown request action")
+    data["action"] = action
+    data.setdefault("css", "gnome-shell.css")
+    return data
+
+
+def _read_css(directory: Path, request: dict[str, Any]) -> tuple[str, bytes]:
+    name = _clean_name(request.get("css", "gnome-shell.css"), what="stylesheet")
+    data = _read_regular(directory / name, MAX_CSS_BYTES)
+    if b"Generated by Monet GNOME" not in data[:4096]:
+        raise ValueError("stylesheet was not generated by Monet GNOME")
+    if b"@import" in data:
+        raise ValueError("stylesheet imports are not allowed")
+    return name, data
+
+
+def _read_wallpaper(
+    directory: Path, request: dict[str, Any]
+) -> tuple[str | None, bytes | None]:
+    raw_name = request.get("wallpaper")
+    if not raw_name:
+        return None, None
+    name = _clean_name(raw_name, what="wallpaper")
+    if Path(name).suffix.lower() not in WALLPAPER_SUFFIXES:
+        raise ValueError("unsupported wallpaper type")
+    return name, _read_regular(directory / name, MAX_WALLPAPER_BYTES)
+
+
+# ---------------------------------------------------------------------------
+# GDM / GNOME Shell assets
+
+
+def dconf_text(wallpaper_uri: str | None) -> str:
+    lines = [
+        f"# {DCONF_MARKER}; do not edit.",
+        "",
+        "[org/gnome/shell]",
+        f"enabled-extensions=['{EXTENSION_UUID}']",
+        "",
+    ]
+    if wallpaper_uri:
+        lines.extend(
+            [
+                "[org/gnome/desktop/background]",
+                f"picture-uri='{wallpaper_uri}'",
+                f"picture-uri-dark='{wallpaper_uri}'",
+                "picture-options='zoom'",
+                "",
+            ]
+        )
+    return "\n".join(lines)
+
+
+def extension_metadata() -> dict[str, Any]:
+    return {
+        "uuid": EXTENSION_UUID,
+        "name": "Monet GNOME Login Theme",
+        "description": "Loads the Monet GNOME stylesheet on the GDM login screen.",
+        "shell-version": list(SHELL_VERSIONS),
+        "session-modes": ["gdm"],
+        "version": 1,
+    }
+
+
+def _install_theme(
+    root: Path, css: bytes, wallpaper_name: str | None, wallpaper: bytes | None
+) -> str | None:
+    css_path = _p(root, THEME_CSS)
+    css_path.parent.mkdir(parents=True, exist_ok=True)
+    _atomic_write(css_path, css, 0o644)
+
+    extension_dir = _p(root, EXTENSION_DIR)
+    if extension_dir.is_symlink() or extension_dir.is_file():
+        extension_dir.unlink()
+    elif extension_dir.exists():
+        shutil.rmtree(extension_dir)
+    extension_dir.mkdir(parents=True, exist_ok=True)
+    os.chmod(extension_dir, 0o755)
+    _atomic_write(
+        extension_dir / "metadata.json",
+        json.dumps(extension_metadata(), indent=2) + "\n",
+        0o644,
+    )
+    _atomic_write(extension_dir / "extension.js", EXTENSION_JS, 0o644)
+
+    background_dir = _p(root, BACKGROUND_DIR)
+    wallpaper_uri: str | None = None
+    if wallpaper_name and wallpaper is not None:
+        if background_dir.is_symlink() or background_dir.is_file():
+            background_dir.unlink()
+        elif background_dir.exists():
+            shutil.rmtree(background_dir)
+        background_dir.mkdir(parents=True, exist_ok=True)
+        os.chmod(background_dir, 0o755)
+        _atomic_write(background_dir / wallpaper_name, wallpaper, 0o644)
+        wallpaper_uri = f"file://{BACKGROUND_DIR}/{wallpaper_name}"
+    else:
+        # Keep the previously copied login background when the current
+        # wallpaper format cannot be used for GDM.
+        try:
+            existing = _p(root, DCONF_FILE).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            existing = ""
+        prefix = f"file://{BACKGROUND_DIR}/"
+        for line in existing.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("picture-uri=") and "file://" in stripped:
+                candidate = stripped.split("=", 1)[1].strip().strip("'\"")
+                name = candidate[len(prefix):] if candidate.startswith(prefix) else ""
+                if name and "/" not in name:
+                    try:
+                        safe_name = _clean_name(name, what="wallpaper")
+                    except ValueError:
+                        continue
+                    if (background_dir / safe_name).is_file():
+                        wallpaper_uri = candidate
+                        break
+    return wallpaper_uri
+
+
+def _write_dconf(root: Path, wallpaper_uri: str | None) -> None:
+    dconf_dir = _p(root, DCONF_DIR)
+    if not dconf_dir.is_dir():
+        raise RuntimeError(f"GDM dconf directory not found: {DCONF_DIR}")
+    _atomic_write(_p(root, DCONF_FILE), dconf_text(wallpaper_uri), 0o644)
+
+
+def _refresh_gdm_config(root: Path) -> str:
+    generate = _p(root, GENERATE_CONFIG)
+    if generate.is_file():
+        try:
+            result = subprocess.run(
+                [str(generate)], capture_output=True, text=True, timeout=60, check=False
+            )
+        except (OSError, subprocess.SubprocessError) as error:
+            return f"could not refresh GDM dconf: {error}"
+        if result.returncode != 0:
+            detail = (result.stderr or result.stdout or "").strip().splitlines()
+            return "could not refresh GDM dconf" + (f": {detail[-1]}" if detail else "")
+        return ""
+    # Some distributions package only gdm-runtime-config.
+    runtime_config = _p(root, "/usr/libexec/gdm-runtime-config")
+    if runtime_config.is_file():
+        try:
+            result = subprocess.run(
+                [str(runtime_config), "dconf-update"],
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError) as error:
+            return f"could not refresh GDM dconf: {error}"
+        if result.returncode == 0:
+            return ""
+    return "GDM dconf refresh tool was not found; reopen the login screen to pick up changes"
+
+
+# ---------------------------------------------------------------------------
+# Systemd path/service sync plumbing
+
+
+def _systemctl(root: Path, *arguments: str) -> tuple[bool, str]:
+    # A non-root target directory is used by tests and offline staging; never
+    # touch the live systemd manager in that case.
+    if root != Path("/"):
+        return True, ""
+    executable = shutil.which("systemctl")
+    if not executable:
+        candidate = _p(root, "/usr/bin/systemctl")
+        if candidate.is_file():
+            executable = str(candidate)
+    if not executable:
+        return False, "systemctl not found"
+    try:
+        result = subprocess.run(
+            [executable, *arguments], capture_output=True, text=True, timeout=30, check=False
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        return False, str(error)
+    if result.returncode != 0:
+        lines = (result.stderr or result.stdout or "").strip().splitlines()
+        return False, lines[-1] if lines else f"systemctl exited with {result.returncode}"
+    return True, ""
+
+
+def _install_service(root: Path) -> tuple[bool, list[str]]:
+    warnings: list[str] = []
+    units = _p(root, SYSTEMD_DIR)
+    _atomic_write(units / PATH_UNIT, PATH_UNIT_TEXT, 0o644)
+    _atomic_write(units / SERVICE_UNIT, _service_unit_text(), 0o644)
+    helper_source = Path(__file__).resolve()
+    try:
+        helper_bytes = helper_source.read_bytes()
+    except OSError as error:
+        warnings.append(f"could not install GDM sync helper: {error}")
+        return False, warnings
+    _atomic_write(_p(root, HELPER_PATH), helper_bytes, 0o755)
+
+    ok, message = _systemctl(root, "daemon-reload")
+    if not ok:
+        warnings.append(f"could not reload systemd: {message}")
+        return False, warnings
+    ok, message = _systemctl(root, "enable", "--now", PATH_UNIT)
+    if not ok:
+        warnings.append(f"could not enable automatic GDM sync: {message}")
+        return False, warnings
+    return True, warnings
+
+
+def _populate_spool(
+    root: Path,
+    staging: Path,
+    request: dict[str, Any],
+    uid: int | None,
+    gid: int | None,
+    names: list[str],
+) -> None:
+    spool = _p(root, SPOOL_DIR)
+    if spool.is_symlink() or spool.is_file():
+        spool.unlink()
+    elif spool.exists():
+        shutil.rmtree(spool)
+    spool.mkdir(parents=True, exist_ok=True)
+    os.chmod(spool, 0o700)
+    files = [*names, REQUEST_FILE]
+    for name in files:
+        data = _read_regular(staging / name, MAX_WALLPAPER_BYTES)
+        destination = spool / name
+        _atomic_write(destination, data, 0o600)
+        if uid is not None:
+            os.chown(destination, uid, gid if gid is not None else uid)
+    if uid is not None:
+        os.chown(spool, uid, gid if gid is not None else uid)
+
+
+def _write_status(root: Path, payload: dict[str, Any]) -> None:
+    directory = _p(root, STATUS_DIR)
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        os.chmod(directory, 0o755)
+        _atomic_write(
+            _p(root, STATUS_FILE),
+            json.dumps(payload, sort_keys=True) + "\n",
+            0o644,
+        )
+    except OSError:
+        pass
+
+
+# ---------------------------------------------------------------------------
+# High-level operations
+
+
+def apply_from(
+    staging: Path,
+    uid: int | None,
+    gid: int | None,
+    *,
+    root: Path = Path("/"),
+    install_service: bool = True,
+) -> dict[str, Any]:
+    staging = Path(staging)
+    request = _load_request(staging)
+    if request["action"] != "apply":
+        raise ValueError("apply expects an apply request")
+    request_id = str(request.get("id") or "")
+    css_name, css = _read_css(staging, request)
+    wallpaper_name, wallpaper = _read_wallpaper(staging, request)
+
+    wallpaper_uri = _install_theme(root, css, wallpaper_name, wallpaper)
+    _write_dconf(root, wallpaper_uri)
+    warnings: list[str] = []
+    refresh_warning = _refresh_gdm_config(root)
+    if refresh_warning:
+        warnings.append(refresh_warning)
+
+    auto_sync = False
+    if install_service:
+        names = [css_name] + ([wallpaper_name] if wallpaper_name else [])
+        _populate_spool(root, staging, request, uid, gid, names)
+        auto_sync, service_warnings = _install_service(root)
+        warnings.extend(service_warnings)
+
+    result = {
+        "ok": True,
+        "error": "",
+        "id": request_id,
+        "mode": str(request.get("mode") or ""),
+        "auto_sync": auto_sync,
+        "warnings": warnings,
+    }
+    if auto_sync:
+        _write_status(root, {**result, "timestamp": _now()})
+    return result
+
+
+def sync_spool(*, root: Path = Path("/")) -> dict[str, Any]:
+    spool = _p(root, SPOOL_DIR)
+    if not (spool / REQUEST_FILE).exists():
+        return {"ok": True, "error": "", "id": "", "warnings": [], "skipped": True}
+    try:
+        request = _load_request(spool)
+    except ValueError as error:
+        result = {
+            "ok": False,
+            "error": str(error),
+            "id": "",
+            "warnings": [],
+            "synced": False,
+        }
+        _write_status(root, {**result, "timestamp": _now()})
+        return result
+
+    if request["action"] == "remove":
+        result = remove_all(root=root, from_sync=True)
+        result["id"] = str(request.get("id") or "")
+        result["synced"] = True
+        # remove_all clears the status directory; write the confirmation so the
+        # waiting user process can verify that the removal finished.
+        _write_status(root, {**result, "timestamp": _now()})
+        return result
+
+    request_id = str(request.get("id") or "")
+    try:
+        _, css = _read_css(spool, request)
+        wallpaper_name, wallpaper = _read_wallpaper(spool, request)
+        wallpaper_uri = _install_theme(root, css, wallpaper_name, wallpaper)
+        _write_dconf(root, wallpaper_uri)
+        warnings: list[str] = []
+        refresh_warning = _refresh_gdm_config(root)
+        if refresh_warning:
+            warnings.append(refresh_warning)
+        result: dict[str, Any] = {
+            "ok": True,
+            "error": "",
+            "id": request_id,
+            "mode": str(request.get("mode") or ""),
+            "warnings": warnings,
+            "synced": True,
+        }
+    except Exception as error:  # noqa: BLE001 - report failure through status file
+        result = {
+            "ok": False,
+            "error": str(error),
+            "id": request_id,
+            "warnings": [],
+            "synced": False,
+        }
+    _write_status(root, {**result, "timestamp": _now()})
+    return result
+
+
+def remove_all(*, root: Path = Path("/"), from_sync: bool = False) -> dict[str, Any]:
+    warnings: list[str] = []
+
+    ok, message = _systemctl(root, "disable", "--now", PATH_UNIT)
+    if not ok and message and message != "systemctl not found":
+        warnings.append(f"could not disable GDM sync path unit: {message}")
+    if not from_sync:
+        ok, message = _systemctl(root, "disable", "--now", SERVICE_UNIT)
+        if not ok and message and message != "systemctl not found":
+            warnings.append(f"could not disable GDM sync service: {message}")
+
+    dconf = _p(root, DCONF_FILE)
+    if dconf.exists():
+        try:
+            text = dconf.read_text(encoding="utf-8", errors="replace")[:512]
+        except OSError:
+            text = ""
+        if DCONF_MARKER in text:
+            dconf.unlink()
+
+    for absolute in (THEME_DIR, EXTENSION_DIR, BACKGROUND_DIR):
+        path = _p(root, absolute)
+        if path.is_symlink() or path.is_file():
+            path.unlink()
+        elif path.is_dir():
+            shutil.rmtree(path)
+
+    refresh_warning = _refresh_gdm_config(root)
+    if refresh_warning:
+        warnings.append(refresh_warning)
+
+    units = _p(root, SYSTEMD_DIR)
+    for unit in (PATH_UNIT, SERVICE_UNIT):
+        path = units / unit
+        if path.is_symlink() or path.is_file():
+            path.unlink()
+
+    ok, message = _systemctl(root, "daemon-reload")
+    if not ok and message and message != "systemctl not found":
+        warnings.append(f"could not reload systemd: {message}")
+
+    for absolute in (SPOOL_DIR, STATUS_DIR):
+        path = _p(root, absolute)
+        if path.is_symlink() or path.is_file():
+            path.unlink()
+        elif path.is_dir():
+            shutil.rmtree(path)
+
+    helper = _p(root, HELPER_PATH)
+    if helper.is_symlink() or helper.is_file():
+        helper.unlink()
+
+    return {"ok": True, "error": "", "warnings": warnings, "removed": True}
+
+
+# ---------------------------------------------------------------------------
+# Command line
+
+
+def _env_id(name: str) -> int | None:
+    value = os.environ.get(name)
+    try:
+        return int(value) if value is not None else None
+    except ValueError:
+        return None
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="monet-gnome-gdm-helper")
+    subparsers = parser.add_subparsers(dest="command", required=True)
+    apply_parser = subparsers.add_parser("apply")
+    apply_parser.add_argument("--staging", required=True)
+    apply_parser.add_argument("--uid", type=int)
+    apply_parser.add_argument("--gid", type=int)
+    apply_parser.add_argument("--no-service", action="store_true")
+    subparsers.add_parser("sync")
+    subparsers.add_parser("remove")
+    args = parser.parse_args(argv)
+
+    root = Path(os.environ.get("MONET_GDM_ROOT", "/"))
+    try:
+        if root == Path("/") and os.geteuid() != 0:
+            result = {
+                "ok": False,
+                "error": "the GDM helper must be run as root (via pkexec or the systemd sync service)",
+                "warnings": [],
+            }
+            print(json.dumps(result, sort_keys=True))
+            return 1
+        if args.command == "apply":
+            pkexec_uid = _env_id("PKEXEC_UID")
+            pkexec_gid = _env_id("PKEXEC_GID")
+            uid = pkexec_uid if pkexec_uid is not None else args.uid
+            gid = pkexec_gid if pkexec_gid is not None else args.gid
+            result = apply_from(
+                Path(args.staging),
+                uid,
+                gid,
+                root=root,
+                install_service=not args.no_service,
+            )
+        elif args.command == "sync":
+            result = sync_spool(root=root)
+        else:
+            result = remove_all(root=root)
+    except Exception as error:  # noqa: BLE001 - always return machine-readable JSON
+        result = {"ok": False, "error": str(error), "warnings": []}
+    print(json.dumps(result, sort_keys=True))
+    return 0 if result.get("ok") else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
