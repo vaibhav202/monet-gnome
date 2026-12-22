@@ -1,0 +1,322 @@
+"""Refresh long-lived desktop apps that cache GTK CSS at startup.
+
+GTK does not watch ``~/.config/gtk-*/gtk.css`` for changes, so a running app
+keeps the theme it loaded when its process started.  Most GNOME apps exit when
+their last window closes, but some stay resident in the background and reopen
+new windows with the old CSS: Nautilus keeps an idle process after its last
+window closes, and GNOME Software auto-starts as a ``--gapplication-service``
+for update notifications and serves every window from that one process.
+Gently quitting the resident process when the theme changes makes the next
+window pick up the new colors.  If a window is currently open, a tiny
+background watcher waits until the last window closes and then quits the
+idle process, without interrupting the user.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from dataclasses import dataclass
+from xml.etree import ElementTree
+
+from . import paths
+from .util import run
+
+_REFRESH_TIMEOUT = 6 * 60 * 60
+
+
+@dataclass(frozen=True)
+class _ResidentApp:
+    key: str
+    label: str
+    bus_name: str
+    window_path: str
+    executable_name: str
+
+
+RESIDENT_APPS = (
+    _ResidentApp(
+        key="nautilus",
+        label="Nautilus",
+        bus_name="org.gnome.Nautilus",
+        window_path="/org/gnome/Nautilus/window",
+        executable_name="nautilus",
+    ),
+    _ResidentApp(
+        key="software",
+        label="GNOME Software",
+        bus_name="org.gnome.Software",
+        window_path="/org/gnome/Software/window",
+        executable_name="gnome-software",
+    ),
+)
+
+_DEFERRED_WATCHER = r"""
+import fcntl, re, subprocess, sys, time
+
+lock_path, bus_name, window_path, executable, timeout = sys.argv[1:6]
+lock = open(lock_path, "w")
+try:
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except OSError:
+    sys.exit(0)
+
+try:
+    import gi
+    gi.require_version("Gio", "2.0")
+    from gi.repository import Gio, GLib
+except Exception:
+    sys.exit(0)
+
+def _bus():
+    return Gio.bus_get_sync(Gio.BusType.SESSION, None)
+
+def _owner():
+    try:
+        result = _bus().call_sync(
+            "org.freedesktop.DBus",
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+            "NameHasOwner",
+            GLib.Variant("(s)", (bus_name,)),
+            GLib.VariantType.new("(b)"),
+            Gio.DBusCallFlags.NO_AUTO_START,
+            500,
+            None,
+        )
+        return bool(result.unpack()[0])
+    except Exception:
+        return False
+
+def _has_windows():
+    try:
+        result = _bus().call_sync(
+            bus_name,
+            window_path,
+            "org.freedesktop.DBus.Introspectable",
+            "Introspect",
+            None,
+            GLib.VariantType.new("(s)"),
+            Gio.DBusCallFlags.NO_AUTO_START,
+            500,
+            None,
+        )
+        xml = result.unpack()[0]
+    except GLib.Error as error:
+        message = error.message or ""
+        if "No such object" in message or "Unknown object" in message:
+            return False
+        return None
+    except Exception:
+        return None
+    return bool(re.search(r"<node\s+name=", xml))
+
+deadline = time.monotonic() + float(timeout)
+while time.monotonic() < deadline:
+    if not _owner():
+        sys.exit(0)
+    windows = _has_windows()
+    if windows is False:
+        try:
+            subprocess.run(
+                [executable, "--quit"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=8,
+                check=False,
+            )
+        except Exception:
+            pass
+        sys.exit(0)
+    time.sleep(1.0)
+"""
+
+
+def _session_bus_has_owner(name: str) -> bool:
+    if not os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
+        return False
+    try:
+        import gi
+
+        gi.require_version("Gio", "2.0")
+        from gi.repository import Gio, GLib
+    except Exception:  # noqa: BLE001 - headless/minimal environments
+        return False
+    try:
+        bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        result = bus.call_sync(
+            "org.freedesktop.DBus",
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+            "NameHasOwner",
+            GLib.Variant("(s)", (name,)),
+            GLib.VariantType.new("(b)"),
+            Gio.DBusCallFlags.NO_AUTO_START,
+            750,
+            None,
+        )
+        return bool(result.unpack()[0])
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _window_children_from_xml(xml: str) -> int:
+    try:
+        root = ElementTree.fromstring(xml)
+        return sum(
+            1
+            for child in root
+            if child.tag.rsplit("}", 1)[-1] == "node" and child.get("name")
+        )
+    except ElementTree.ParseError:
+        return len(re.findall(r"<node\s+name=", xml))
+
+
+def _window_count(app: _ResidentApp) -> int | None:
+    """Return the number of window objects exported by *app*, or None."""
+    if not os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
+        return None
+    try:
+        import gi
+
+        gi.require_version("Gio", "2.0")
+        from gi.repository import Gio, GLib
+    except Exception:  # noqa: BLE001
+        return None
+    try:
+        bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        result = bus.call_sync(
+            app.bus_name,
+            app.window_path,
+            "org.freedesktop.DBus.Introspectable",
+            "Introspect",
+            None,
+            GLib.VariantType.new("(s)"),
+            Gio.DBusCallFlags.NO_AUTO_START,
+            750,
+            None,
+        )
+        xml = result.unpack()[0]
+        return _window_children_from_xml(xml)
+    except GLib.Error as error:
+        message = error.message or ""
+        if "No such object" in message or "Unknown object" in message:
+            return 0
+        return None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _quit_app(app: _ResidentApp, executable: str) -> tuple[bool, str]:
+    """Quit a resident app and return (exited, error_detail)."""
+    try:
+        result = run([executable, "--quit"], timeout=8)
+    except Exception as error:  # noqa: BLE001
+        return False, str(error)
+    # "<app> --quit" can return a non-zero GApplication status even though it
+    # quit successfully, so confirm via the session bus name disappearing.
+    for _ in range(15):
+        if not _session_bus_has_owner(app.bus_name):
+            return True, ""
+        time.sleep(0.1)
+    lines = [
+        line.strip()
+        for line in (result.stderr or result.stdout or "").splitlines()
+        if line.strip() and "Tracker3.Miner.Files" not in line
+    ]
+    return False, lines[-1] if lines else ""
+
+
+def _spawn_deferred_watcher(app: _ResidentApp, executable: str) -> bool:
+    """Watch for the app's windows closing, then quit the idle process."""
+    try:
+        paths.ensure_directories()
+        lock_path = paths.STATE_DIR / f"{app.key}-refresh.lock"
+        subprocess.Popen(
+            [
+                sys.executable or "/usr/bin/python3",
+                "-c",
+                _DEFERRED_WATCHER,
+                str(lock_path),
+                app.bus_name,
+                app.window_path,
+                executable,
+                str(_REFRESH_TIMEOUT),
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+            close_fds=True,
+        )
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _refresh_app(app: _ResidentApp) -> tuple[str, list[str]]:
+    """Refresh one resident app; returns (detail, warnings). Never raises."""
+    if not _session_bus_has_owner(app.bus_name):
+        return "", []
+    executable = shutil.which(app.executable_name)
+    if not executable:
+        return "", []
+    windows = _window_count(app)
+    if windows == 0:
+        exited, error = _quit_app(app, executable)
+        if exited:
+            return f"{app.label} will reload on next open", []
+        return "", [
+            f"Could not refresh resident {app.label}" + (f": {error}" if error else "")
+        ]
+    # A window is open (or we could not tell): leave it untouched and quit
+    # the resident process once the last window closes.
+    if _spawn_deferred_watcher(app, executable):
+        return f"{app.label} will reload when its last window closes", []
+    return "", [
+        f"{app.label} is open; close its window and reopen it to load the new colors"
+    ]
+
+
+def refresh_resident_apps() -> tuple[str, list[str]]:
+    """Quit resident apps that would otherwise keep stale CSS.
+
+    Returns a human-readable detail suffix and any warnings.  Never raises:
+    failing to refresh apps must not fail applying the theme.
+    """
+    details: list[str] = []
+    warnings: list[str] = []
+    for app in RESIDENT_APPS:
+        try:
+            detail, app_warnings = _refresh_app(app)
+        except Exception as error:  # noqa: BLE001
+            detail, app_warnings = "", [f"Could not refresh resident {app.label}: {error}"]
+        if detail:
+            details.append(detail)
+        warnings.extend(app_warnings)
+    return "; ".join(details), warnings
+
+
+def running_flatpak_apps() -> list[str]:
+    """List Flatpak application IDs that currently have a running sandbox."""
+    executable = shutil.which("flatpak")
+    if not executable:
+        return []
+    try:
+        result = run([executable, "ps", "--columns=application"], timeout=6)
+    except Exception:  # noqa: BLE001
+        return []
+    if result.returncode != 0:
+        return []
+    applications: list[str] = []
+    for raw_line in result.stdout.splitlines():
+        application = raw_line.strip()
+        if not application or application.upper() == "APPLICATION":
+            continue
+        if application not in applications:
+            applications.append(application)
+    return applications
