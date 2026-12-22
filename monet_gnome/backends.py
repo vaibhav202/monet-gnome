@@ -21,10 +21,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import apps, colors, gdm_helper, gsettings, gtk_css, paths, shell_extension, shell_theme
+from . import apps, colors, gdm_helper, gsettings, gtk_css, paths, ptyxis, shell_extension, shell_theme, zed
 from .config import Config
 from .palette import Palette
 from .state import State
+from .theme_document import ThemeDocument
 from .util import atomic_write, run, strip_ansi
 
 GTK_SCHEMA = "org.gnome.desktop.interface"
@@ -272,6 +273,78 @@ class Gtk3Backend(Backend):
                 gsettings.set_string(GTK_SCHEMA, "gtk-theme", str(original))
             state.save()
         return BackendReport(self.key, self.title, "applied", "Removed Monet CSS layer")
+
+
+# ---------------------------------------------------------------------------
+# App theming: Ptyxis
+
+
+class PtyxisBackend(Backend):
+    key = "ptyxis"
+    title = "Ptyxis terminal"
+
+    def available(self) -> tuple[bool, str]:
+        return ptyxis.available()
+
+    def apply(self, context: ApplyContext) -> BackendReport:
+        if not context.config.apply_ptyxis:
+            if not ptyxis.has_state(context.state):
+                return BackendReport(self.key, self.title, "skipped", "Disabled in settings")
+            detail, warnings = ptyxis.reset(context.state, dry_run=context.dry_run)
+            return BackendReport(
+                self.key,
+                self.title,
+                "skipped",
+                f"Disabled in settings · {detail}",
+                warnings,
+            )
+        available, unavailable_detail = self.available()
+        if not available:
+            return BackendReport(self.key, self.title, "unavailable", unavailable_detail)
+        document = ThemeDocument.from_palette(context.palette)
+        detail, warnings = ptyxis.apply(
+            document, context.state, dry_run=context.dry_run
+        )
+        return BackendReport(self.key, self.title, "applied", detail, warnings)
+
+    def reset(self, state: State, dry_run: bool = False) -> BackendReport:
+        detail, warnings = ptyxis.reset(state, dry_run=dry_run)
+        return BackendReport(self.key, self.title, "applied", detail, warnings)
+
+
+# ---------------------------------------------------------------------------
+# App theming: Zed
+
+
+class ZedBackend(Backend):
+    key = "zed"
+    title = "Zed editor"
+
+    def available(self) -> tuple[bool, str]:
+        return zed.available()
+
+    def apply(self, context: ApplyContext) -> BackendReport:
+        if not context.config.apply_zed:
+            if not zed.has_state(context.state):
+                return BackendReport(self.key, self.title, "skipped", "Disabled in settings")
+            detail, warnings = zed.reset(context.state, dry_run=context.dry_run)
+            return BackendReport(
+                self.key,
+                self.title,
+                "skipped",
+                f"Disabled in settings · {detail}",
+                warnings,
+            )
+        available, unavailable_detail = self.available()
+        if not available:
+            return BackendReport(self.key, self.title, "unavailable", unavailable_detail)
+        document = ThemeDocument.from_palette(context.palette)
+        detail, warnings = zed.apply(document, context.state, dry_run=context.dry_run)
+        return BackendReport(self.key, self.title, "applied", detail, warnings)
+
+    def reset(self, state: State, dry_run: bool = False) -> BackendReport:
+        detail, warnings = zed.reset(state, dry_run=dry_run)
+        return BackendReport(self.key, self.title, "applied", detail, warnings)
 
 
 # ---------------------------------------------------------------------------
@@ -1353,6 +1426,8 @@ class AccentBackend(Backend):
 BACKENDS: tuple[Backend, ...] = (
     Gtk4Backend(),
     Gtk3Backend(),
+    PtyxisBackend(),
+    ZedBackend(),
     QtBackend(),
     FlatpakBackend(),
     ShellBackend(),
