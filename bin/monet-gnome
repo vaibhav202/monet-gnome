@@ -1,0 +1,54 @@
+#!/usr/bin/env python3
+"""Launcher for Monet GNOME.
+
+Works from a source checkout (``bin/monet-gnome``) and from the installed copy
+in ``~/.local/bin/monet-gnome``.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+
+def _candidates() -> list[Path]:
+    candidates: list[Path] = []
+    override = os.environ.get("MONET_GNOME_HOME")
+    if override:
+        candidates.append(Path(override).expanduser())
+
+    here = Path(__file__).resolve().parent
+    # Source checkout: bin/ next to the monet_gnome package.
+    candidates.append(here.parent)
+    # Installed layout: ~/.local/bin -> ~/.local/share/monet-gnome.
+    candidates.append(here.parent / "share" / "monet-gnome")
+    candidates.append(here.parent.parent / "share" / "monet-gnome")
+
+    xdg_data = os.environ.get("XDG_DATA_HOME")
+    if xdg_data:
+        candidates.append(Path(xdg_data) / "monet-gnome")
+    candidates.append(Path.home() / ".local" / "share" / "monet-gnome")
+    return candidates
+
+
+def _find_home() -> Path | None:
+    for candidate in _candidates():
+        if (candidate / "monet_gnome" / "__init__.py").is_file():
+            return candidate
+    return None
+
+
+home = _find_home()
+if home is None:
+    sys.stderr.write(
+        "monet-gnome: could not find the Monet package.\n"
+        "Run install.sh, or start it from the source checkout with bin/monet-gnome.\n"
+    )
+    raise SystemExit(1)
+
+sys.path.insert(0, str(home))
+
+from monet_gnome.cli import main  # noqa: E402
+
+raise SystemExit(main())
