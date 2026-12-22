@@ -11,8 +11,11 @@ from pathlib import Path
 
 TEST_ROOT = Path(tempfile.mkdtemp(prefix="monet-gnome-tests-"))
 atexit.register(lambda: shutil.rmtree(TEST_ROOT, ignore_errors=True))
+HOME_DIR = TEST_ROOT / "home"
+HOME_DIR.mkdir(mode=0o700, exist_ok=True)
 
 # These must be set before monet_gnome.paths is imported anywhere.
+os.environ["HOME"] = str(HOME_DIR)
 os.environ["XDG_CONFIG_HOME"] = str(TEST_ROOT / "config")
 os.environ["XDG_DATA_HOME"] = str(TEST_ROOT / "data")
 os.environ["XDG_STATE_HOME"] = str(TEST_ROOT / "state")
@@ -131,16 +134,46 @@ def reset_environment() -> None:
     for directory in (paths.CONFIG_DIR, paths.STATE_DIR, paths.CACHE_DIR):
         shutil.rmtree(directory, ignore_errors=True)
     # Files Monet writes live directly under CONFIG_HOME as well.
-    for name in ("gtk-3.0", "gtk-4.0", "environment.d"):
+    for name in (
+        "gtk-3.0",
+        "gtk-4.0",
+        "environment.d",
+        "zed",
+        "Code",
+        "Code - Insiders",
+        "Code - OSS",
+        "VSCodium",
+    ):
         shutil.rmtree(paths.CONFIG_HOME / name, ignore_errors=True)
+    # Home-relative app files (extensions, Firefox profiles, Flatpak/Snap data).
+    shutil.rmtree(HOME_DIR, ignore_errors=True)
+    HOME_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
     # Generated GNOME Shell user themes and Monet's extension live under DATA_HOME.
     shutil.rmtree(shell_theme.theme_root(), ignore_errors=True)
     shutil.rmtree(shell_extension.extension_dir(), ignore_errors=True)
     # App themes generated under the user's XDG data directory.
     shutil.rmtree(paths.DATA_HOME / "org.gnome.Ptyxis", ignore_errors=True)
-    # App settings/theme files generated under the user's XDG config directory.
-    shutil.rmtree(paths.CONFIG_HOME / "zed", ignore_errors=True)
     paths.ensure_directories()
+
+    # Deterministic app fixtures so backend tests do not depend on host apps:
+    # Zed config dir, a VS Code config dir, and one native Firefox profile.
+    (paths.CONFIG_HOME / "zed").mkdir(parents=True, exist_ok=True)
+    (paths.CONFIG_HOME / "Code" / "User").mkdir(parents=True, exist_ok=True)
+    firefox_base = HOME_DIR / ".mozilla" / "firefox"
+    firefox_profile = firefox_base / "test.default"
+    firefox_profile.mkdir(parents=True, exist_ok=True)
+    (firefox_base / "profiles.ini").write_text(
+        "[Profile0]\n"
+        "Name=default\n"
+        "IsRelative=1\n"
+        "Path=test.default\n"
+        "Default=1\n"
+        "\n"
+        "[Install4F96D1932A9F858E]\n"
+        "Default=test.default\n"
+        "Locked=1\n",
+        encoding="utf-8",
+    )
     engine._SOURCE_COLOR_CACHE.clear()
     # Clear cached GSettings wrappers and stylesheet caches.
     gsettings.clear_cache()
