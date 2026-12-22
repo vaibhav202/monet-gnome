@@ -136,6 +136,10 @@ def reset_environment() -> None:
     # Generated GNOME Shell user themes and Monet's extension live under DATA_HOME.
     shutil.rmtree(shell_theme.theme_root(), ignore_errors=True)
     shutil.rmtree(shell_extension.extension_dir(), ignore_errors=True)
+    # App themes generated under the user's XDG data directory.
+    shutil.rmtree(paths.DATA_HOME / "org.gnome.Ptyxis", ignore_errors=True)
+    # App settings/theme files generated under the user's XDG config directory.
+    shutil.rmtree(paths.CONFIG_HOME / "zed", ignore_errors=True)
     paths.ensure_directories()
     engine._SOURCE_COLOR_CACHE.clear()
     # Clear cached GSettings wrappers and stylesheet caches.
@@ -164,6 +168,13 @@ def reset_environment() -> None:
             "",
             schema_dir=SHELL_SCHEMA_DIR,
         )
+    # App-theming profiles are stored in GSettings; start each test with none.
+    if gsettings.has_schema("org.gnome.Ptyxis"):
+        if gsettings.has_key("org.gnome.Ptyxis", "profile-uuids"):
+            gsettings.set_strv("org.gnome.Ptyxis", "profile-uuids", [])
+        if gsettings.has_key("org.gnome.Ptyxis", "default-profile-uuid"):
+            gsettings.set_string("org.gnome.Ptyxis", "default-profile-uuid", "")
+        gsettings.sync()
 
 
 def patch_user_systemd(testcase) -> tuple[object, object]:
