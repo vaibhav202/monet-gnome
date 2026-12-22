@@ -22,7 +22,7 @@ from tests.common import (
     reset_environment,
 )
 from tests.test_engine import FakeFlatpak
-from monet_gnome import backends, cli, colors, gsettings, gtk_css, paths, ptyxis, shell_extension, shell_theme, watcher, zed
+from monet_gnome import backends, cli, colors, firefox, gsettings, gtk_css, jsonc, paths, ptyxis, shell_extension, shell_theme, vscode, watcher, zed
 from monet_gnome.backends import (
     SHELL_DISABLED_KEY,
     SHELL_ENABLED_KEY,
@@ -134,6 +134,8 @@ class _E2EBase(unittest.TestCase):
             "gtk3": "applied" if config.apply_gtk3 else "skipped",
             "ptyxis": "applied" if config.apply_ptyxis else "skipped",
             "zed": "applied" if config.apply_zed else "skipped",
+            "vscode": "applied" if config.apply_vscode else "skipped",
+            "firefox": "applied" if config.apply_firefox else "skipped",
             "qt": "applied" if config.apply_qt else "skipped",
             "flatpak": "applied" if config.apply_flatpak else "skipped",
             "shell": "applied" if config.apply_shell else "skipped",
@@ -223,6 +225,66 @@ class _E2EBase(unittest.TestCase):
         else:
             self.assertFalse(zed.theme_path().exists())
             self.assertFalse(zed.settings_path().exists())
+
+        # VS Code theme-only extension and settings selection.
+        vscode_targets = vscode.targets()
+        self.assertTrue(vscode_targets)
+        if config.apply_vscode:
+            for target in vscode_targets:
+                settings_data = jsonc.parse_jsonc(
+                    target.settings.read_text(encoding="utf-8")
+                )
+                self.assertEqual(
+                    settings_data["workbench.colorTheme"],
+                    vscode.theme_name(mode),
+                )
+                self.assertIs(settings_data["window.autoDetectColorScheme"], False)
+                root = target.extensions / vscode.THEME_DIR_NAME
+                self.assertEqual(
+                    (root / "package.json").read_text(encoding="utf-8"),
+                    vscode.render_package(),
+                )
+                self.assertEqual(
+                    (root / "themes" / "monet-dark.json").read_text(encoding="utf-8"),
+                    vscode.render_theme(document, "dark"),
+                )
+                self.assertEqual(
+                    (root / "themes" / "monet-light.json").read_text(encoding="utf-8"),
+                    vscode.render_theme(document, "light"),
+                )
+        else:
+            for target in vscode_targets:
+                self.assertFalse(target.settings.exists())
+                self.assertFalse((target.extensions / vscode.THEME_DIR_NAME).exists())
+
+        # Firefox browser chrome, new-tab CSS and legacy stylesheet pref.
+        firefox_profiles = firefox.profiles()
+        self.assertTrue(firefox_profiles)
+        profile = firefox_profiles[0]
+        chrome_dir = profile / "chrome"
+        if config.apply_firefox:
+            self.assertEqual(
+                (chrome_dir / firefox.CHROME_STYLESHEET).read_text(encoding="utf-8"),
+                firefox.render_user_chrome(document),
+            )
+            self.assertEqual(
+                (chrome_dir / firefox.NEWTAB_STYLESHEET).read_text(encoding="utf-8"),
+                firefox.render_user_content(document),
+            )
+            user_chrome = (chrome_dir / "userChrome.css").read_text(encoding="utf-8")
+            self.assertTrue(user_chrome.startswith(firefox.CSS_START))
+            self.assertIn('@import url("monet-theme.css");', user_chrome)
+            user_content = (chrome_dir / "userContent.css").read_text(encoding="utf-8")
+            self.assertIn('@import url("monet-newtab.css");', user_content)
+            user_js = (profile / "user.js").read_text(encoding="utf-8")
+            self.assertIn(firefox.PREF_LINE, user_js)
+            self.assertIn(firefox.JS_START, user_js)
+        else:
+            self.assertFalse((chrome_dir / firefox.CHROME_STYLESHEET).exists())
+            self.assertFalse((chrome_dir / firefox.NEWTAB_STYLESHEET).exists())
+            self.assertFalse((chrome_dir / "userChrome.css").exists())
+            self.assertFalse((chrome_dir / "userContent.css").exists())
+            self.assertFalse((profile / "user.js").exists())
 
         # Qt environment file.
         if config.apply_qt:
@@ -591,6 +653,8 @@ class OptionsE2ETests(_E2EBase):
         "modern_gtk3",
         "apply_ptyxis",
         "apply_zed",
+        "apply_vscode",
+        "apply_firefox",
         "apply_qt",
         "apply_flatpak",
         "apply_shell",
@@ -609,6 +673,8 @@ class OptionsE2ETests(_E2EBase):
             modern_gtk3=True,
             apply_ptyxis=True,
             apply_zed=True,
+            apply_vscode=True,
+            apply_firefox=True,
             apply_qt=True,
             apply_flatpak=True,
             apply_shell=True,
@@ -675,6 +741,23 @@ class OptionsE2ETests(_E2EBase):
                         self.assertIn("removed", report["zed"].detail.lower())
                         self.assertFalse(zed.theme_path().exists())
                         self.assertFalse(zed.settings_path().exists())
+                    elif toggle == "apply_vscode":
+                        self.assertEqual(report["vscode"].status, "skipped")
+                        self.assertIn("removed", report["vscode"].detail.lower())
+                        for target in vscode.targets():
+                            self.assertFalse(target.settings.exists())
+                            self.assertFalse(
+                                (target.extensions / vscode.THEME_DIR_NAME).exists()
+                            )
+                    elif toggle == "apply_firefox":
+                        self.assertEqual(report["firefox"].status, "skipped")
+                        self.assertIn("removed", report["firefox"].detail.lower())
+                        profile = firefox.profiles()[0]
+                        self.assertFalse((profile / "chrome" / firefox.CHROME_STYLESHEET).exists())
+                        self.assertFalse((profile / "chrome" / firefox.NEWTAB_STYLESHEET).exists())
+                        self.assertFalse((profile / "chrome" / "userChrome.css").exists())
+                        self.assertFalse((profile / "chrome" / "userContent.css").exists())
+                        self.assertFalse((profile / "user.js").exists())
                     elif toggle == "apply_qt":
                         self.assertEqual(report["qt"].status, "skipped")
                         self.assertFalse(backends.QT_ENV_FILE.exists())
@@ -743,6 +826,17 @@ class OptionsE2ETests(_E2EBase):
                     if toggle == "apply_zed":
                         self.assertTrue(zed.theme_path().is_file())
                         self.assertTrue(zed.settings_path().is_file())
+                    if toggle == "apply_vscode":
+                        for target in vscode.targets():
+                            self.assertTrue(target.settings.is_file())
+                            self.assertTrue(
+                                (target.extensions / vscode.THEME_DIR_NAME / "package.json").is_file()
+                            )
+                    if toggle == "apply_firefox":
+                        profile = firefox.profiles()[0]
+                        self.assertTrue((profile / "chrome" / firefox.CHROME_STYLESHEET).is_file())
+                        self.assertTrue((profile / "chrome" / "userChrome.css").is_file())
+                        self.assertTrue((profile / "user.js").is_file())
                     if toggle == "apply_qt":
                         self.assertIn(
                             "QT_QPA_PLATFORMTHEME=gtk3",
@@ -781,6 +875,8 @@ class OptionsE2ETests(_E2EBase):
                     "gtk3": "applied",
                     "ptyxis": "applied",
                     "zed": "applied",
+                    "vscode": "applied",
+                    "firefox": "applied",
                     "qt": "applied",
                     "flatpak": "applied",
                     "shell": "applied",
@@ -800,6 +896,13 @@ class OptionsE2ETests(_E2EBase):
             self.assertFalse(ptyxis.palette_path().exists())
             self.assertFalse(zed.theme_path().exists())
             self.assertFalse(zed.settings_path().exists())
+            for target in vscode.targets():
+                self.assertFalse(target.settings.exists())
+                self.assertFalse((target.extensions / vscode.THEME_DIR_NAME).exists())
+            for profile in firefox.profiles():
+                self.assertFalse((profile / "chrome" / firefox.CHROME_STYLESHEET).exists())
+                self.assertFalse((profile / "chrome" / "userChrome.css").exists())
+                self.assertFalse((profile / "user.js").exists())
             self.assertFalse(backends.QT_ENV_FILE.exists())
             self.assertFalse(shell_theme.css_path().exists())
             self.assertFalse(shell_theme.theme_root().exists())
@@ -825,10 +928,28 @@ class OptionsE2ETests(_E2EBase):
         user_gtk4 = "/* user gtk4 */\nwindow { color: pink; }\n"
         user_gtk3 = "/* user gtk3 */\nbutton { padding: 2px; }\n"
         user_env = "# user env\nMY_VAR=1\n"
+        vscode_target = vscode.targets()[0]
+        user_vscode = (
+            "// user VS Code settings\n"
+            "{\n"
+            "  // Keep this comment.\n"
+            "  \"editor.fontSize\": 15,\n"
+            "  \"workbench.colorTheme\": \"Default Dark Modern\",\n"
+            "}\n"
+        )
+        firefox_profile = firefox.profiles()[0]
+        firefox_chrome = firefox_profile / "chrome"
+        user_chrome = "/* user chrome */\n#nav-bar { color: red; }\n"
+        user_content = "/* user content */\nbody { color: blue; }\n"
+        user_js = "// user prefs\nuser_pref(\"browser.startup.page\", 3);\n"
         for path, content in (
             (gtk_css.GTK4_CSS, user_gtk4),
             (gtk_css.GTK3_CSS, user_gtk3),
             (backends.QT_ENV_FILE, user_env),
+            (vscode_target.settings, user_vscode),
+            (firefox_chrome / "userChrome.css", user_chrome),
+            (firefox_chrome / "userContent.css", user_content),
+            (firefox_profile / "user.js", user_js),
         ):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(content, encoding="utf-8")
@@ -851,6 +972,26 @@ class OptionsE2ETests(_E2EBase):
             self.assertFalse(ptyxis.palette_path().exists())
             self.assertFalse(zed.theme_path().exists())
             self.assertFalse(zed.settings_path().exists())
+            self.assertEqual(
+                vscode_target.settings.read_text(encoding="utf-8"), user_vscode
+            )
+            self.assertFalse(
+                (vscode_target.extensions / vscode.THEME_DIR_NAME).exists()
+            )
+            self.assertEqual(
+                (firefox_chrome / "userChrome.css").read_text(encoding="utf-8"),
+                user_chrome,
+            )
+            self.assertEqual(
+                (firefox_chrome / "userContent.css").read_text(encoding="utf-8"),
+                user_content,
+            )
+            self.assertEqual(
+                (firefox_profile / "user.js").read_text(encoding="utf-8"),
+                user_js,
+            )
+            self.assertFalse((firefox_chrome / firefox.CHROME_STYLESHEET).exists())
+            self.assertFalse((firefox_chrome / firefox.NEWTAB_STYLESHEET).exists())
             for path in (gtk_css.GTK4_DARK_CSS, gtk_css.GTK3_DARK_CSS):
                 self.assertFalse(path.exists(), path)
             self.assertFalse(shell_theme.css_path().exists())
