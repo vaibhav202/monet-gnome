@@ -22,7 +22,7 @@ from tests.common import (
     reset_environment,
 )
 from tests.test_engine import FakeFlatpak
-from monet_gnome import backends, cli, colors, gsettings, gtk_css, paths, shell_extension, shell_theme, watcher
+from monet_gnome import backends, cli, colors, gsettings, gtk_css, paths, ptyxis, shell_extension, shell_theme, watcher, zed
 from monet_gnome.backends import (
     SHELL_DISABLED_KEY,
     SHELL_ENABLED_KEY,
@@ -34,6 +34,7 @@ from monet_gnome.engine import BACKGROUND_SCHEMA, Engine, resolve_mode
 from monet_gnome.matugen import MatugenEngine, MatugenError
 from monet_gnome.palette import SCHEME_KEYS
 from monet_gnome.state import State
+from monet_gnome.theme_document import ThemeDocument
 
 QT_INFO = {
     "platform_plugins": ["/usr/lib/qt6/plugins/platformthemes/libqgtk3.so"],
@@ -126,10 +127,13 @@ class _E2EBase(unittest.TestCase):
         if expected_engine is not None:
             self.assertEqual(palette.engine, expected_engine)
         roles = palette.roles(mode)
+        document = ThemeDocument.from_palette(palette)
 
         expected_statuses = {
             "gtk4": "applied" if config.apply_gtk4 else "skipped",
             "gtk3": "applied" if config.apply_gtk3 else "skipped",
+            "ptyxis": "applied" if config.apply_ptyxis else "skipped",
+            "zed": "applied" if config.apply_zed else "skipped",
             "qt": "applied" if config.apply_qt else "skipped",
             "flatpak": "applied" if config.apply_flatpak else "skipped",
             "shell": "applied" if config.apply_shell else "skipped",
@@ -183,6 +187,42 @@ class _E2EBase(unittest.TestCase):
         else:
             for path in gtk_css.gtk3_targets():
                 self.assertFalse(path.exists(), path)
+
+        # Ptyxis terminal palette.
+        if config.apply_ptyxis:
+            palette_text = ptyxis.palette_path().read_text(encoding="utf-8")
+            self.assertEqual(palette_text, ptyxis.render_palette(document))
+            for section in ("[Palette]", "[Light]", "[Dark]"):
+                self.assertIn(section, palette_text)
+            self.assertIn(f"Foreground={roles['on_surface']}", palette_text)
+            self.assertIn(f"Background={roles['surface']}", palette_text)
+        else:
+            self.assertFalse(ptyxis.palette_path().exists())
+
+        # Zed editor theme family and settings selection.
+        if config.apply_zed:
+            theme_text = zed.theme_path().read_text(encoding="utf-8")
+            self.assertEqual(theme_text, zed.render_theme(document))
+            theme_data = json.loads(theme_text)
+            self.assertEqual(theme_data["name"], zed.THEME_FAMILY)
+            self.assertEqual(
+                [item["name"] for item in theme_data["themes"]],
+                [zed.LIGHT_THEME, zed.DARK_THEME],
+            )
+            settings_data = zed.parse_jsonc(
+                zed.settings_path().read_text(encoding="utf-8")
+            )
+            self.assertEqual(
+                settings_data["theme"],
+                {
+                    "mode": "system",
+                    "light": zed.LIGHT_THEME,
+                    "dark": zed.DARK_THEME,
+                },
+            )
+        else:
+            self.assertFalse(zed.theme_path().exists())
+            self.assertFalse(zed.settings_path().exists())
 
         # Qt environment file.
         if config.apply_qt:
@@ -549,6 +589,8 @@ class OptionsE2ETests(_E2EBase):
         "apply_gtk4",
         "apply_gtk3",
         "modern_gtk3",
+        "apply_ptyxis",
+        "apply_zed",
         "apply_qt",
         "apply_flatpak",
         "apply_shell",
@@ -565,6 +607,8 @@ class OptionsE2ETests(_E2EBase):
             apply_gtk4=True,
             apply_gtk3=True,
             modern_gtk3=True,
+            apply_ptyxis=True,
+            apply_zed=True,
             apply_qt=True,
             apply_flatpak=True,
             apply_shell=True,
@@ -622,6 +666,15 @@ class OptionsE2ETests(_E2EBase):
                             text = path.read_text(encoding="utf-8")
                             self.assertTrue(gtk_css.has_css_block(path))
                             self.assertNotIn("headerbar, .titlebar", text)
+                    elif toggle == "apply_ptyxis":
+                        self.assertEqual(report["ptyxis"].status, "skipped")
+                        self.assertIn("removed", report["ptyxis"].detail.lower())
+                        self.assertFalse(ptyxis.palette_path().exists())
+                    elif toggle == "apply_zed":
+                        self.assertEqual(report["zed"].status, "skipped")
+                        self.assertIn("removed", report["zed"].detail.lower())
+                        self.assertFalse(zed.theme_path().exists())
+                        self.assertFalse(zed.settings_path().exists())
                     elif toggle == "apply_qt":
                         self.assertEqual(report["qt"].status, "skipped")
                         self.assertFalse(backends.QT_ENV_FILE.exists())
@@ -685,6 +738,11 @@ class OptionsE2ETests(_E2EBase):
                             gsettings.get_string(backends.GTK_SCHEMA, "gtk-theme"),
                             "Adwaita-dark",
                         )
+                    if toggle == "apply_ptyxis":
+                        self.assertTrue(ptyxis.palette_path().is_file())
+                    if toggle == "apply_zed":
+                        self.assertTrue(zed.theme_path().is_file())
+                        self.assertTrue(zed.settings_path().is_file())
                     if toggle == "apply_qt":
                         self.assertIn(
                             "QT_QPA_PLATFORMTHEME=gtk3",
@@ -721,6 +779,8 @@ class OptionsE2ETests(_E2EBase):
                 {
                     "gtk4": "applied",
                     "gtk3": "applied",
+                    "ptyxis": "applied",
+                    "zed": "applied",
                     "qt": "applied",
                     "flatpak": "applied",
                     "shell": "applied",
@@ -737,6 +797,9 @@ class OptionsE2ETests(_E2EBase):
             self.assertEqual(fake.calls, [])
             for path in gtk_css.gtk4_targets() + gtk_css.gtk3_targets():
                 self.assertFalse(path.exists(), path)
+            self.assertFalse(ptyxis.palette_path().exists())
+            self.assertFalse(zed.theme_path().exists())
+            self.assertFalse(zed.settings_path().exists())
             self.assertFalse(backends.QT_ENV_FILE.exists())
             self.assertFalse(shell_theme.css_path().exists())
             self.assertFalse(shell_theme.theme_root().exists())
@@ -785,6 +848,9 @@ class OptionsE2ETests(_E2EBase):
             self.assertEqual(gtk_css.GTK4_CSS.read_text(encoding="utf-8"), user_gtk4)
             self.assertEqual(gtk_css.GTK3_CSS.read_text(encoding="utf-8"), user_gtk3)
             self.assertEqual(backends.QT_ENV_FILE.read_text(encoding="utf-8"), user_env)
+            self.assertFalse(ptyxis.palette_path().exists())
+            self.assertFalse(zed.theme_path().exists())
+            self.assertFalse(zed.settings_path().exists())
             for path in (gtk_css.GTK4_DARK_CSS, gtk_css.GTK3_DARK_CSS):
                 self.assertFalse(path.exists(), path)
             self.assertFalse(shell_theme.css_path().exists())
