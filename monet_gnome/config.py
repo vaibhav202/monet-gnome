@@ -31,6 +31,8 @@ class Config:
     apply_flatpak: bool = False
     apply_ptyxis: bool = True
     apply_zed: bool = True
+    apply_vscode: bool = True
+    apply_firefox: bool = True
     apply_shell: bool = True
     apply_gdm: bool = False
     sync_accent: bool = True
@@ -59,6 +61,8 @@ class Config:
             "apply_flatpak",
             "apply_ptyxis",
             "apply_zed",
+            "apply_vscode",
+            "apply_firefox",
             "apply_shell",
             "apply_gdm",
             "sync_accent",
