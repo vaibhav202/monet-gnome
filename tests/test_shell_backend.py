@@ -2,13 +2,22 @@
 
 from __future__ import annotations
 
+import json
 import unittest
 from pathlib import Path
 from unittest import mock
 
 from tests.common import SHELL_SCHEMA_DIR, SHELL_SCHEMA_READY, reset_environment
-from monet_gnome import backends, gsettings, shell_theme
-from monet_gnome.backends import ApplyContext, SHELL_DISABLED_KEY, SHELL_ENABLED_KEY, SHELL_THEME_NAME_KEY, ShellBackend, USER_THEME_EXTENSION
+from monet_gnome import backends, gsettings, shell_extension, shell_theme
+from monet_gnome.backends import (
+    ApplyContext,
+    SHELL_DISABLED_KEY,
+    SHELL_ENABLED_KEY,
+    SHELL_LOGIN_WARNING,
+    SHELL_THEME_NAME_KEY,
+    ShellBackend,
+    USER_THEME_EXTENSION,
+)
 from monet_gnome.config import Config
 from monet_gnome.palette import build_builtin_palette
 from monet_gnome.state import State
@@ -77,23 +86,24 @@ class ShellBackendTests(unittest.TestCase):
         if gsettings.has_key(backends.SHELL_SCHEMA, "disabled-extensions"):
             gsettings.set_strv(backends.SHELL_SCHEMA, "disabled-extensions", disabled)
 
-    def test_available_reports_template_and_missing_extension(self) -> None:
+    def test_available_reports_template_and_optional_user_themes(self) -> None:
         available, detail = self.backend.available()
         self.assertTrue(available)
-        self.assertIn("User Themes", detail)
+        self.assertIn("lock screen", detail)
         with mock.patch.object(
             shell_theme, "available", return_value=(False, "no Shell stylesheet")
         ):
             self.assertEqual(
                 self.backend.available(), (False, "no Shell stylesheet")
             )
+        # User Themes is only an optional bridge now; Monet's own extension is
+        # what keeps the desktop and lock screen themed.
         with mock.patch.object(
             backends, "locate_user_theme_schema", return_value=(False, None)
         ):
             available, detail = self.backend.available()
-            self.assertFalse(available)
-            self.assertIn("User Themes extension", detail)
-            self.assertIn("gnome-shell-extensions", detail)
+            self.assertTrue(available)
+            self.assertIn("lock screen", detail)
 
     def test_locates_fixture_user_theme_schema(self) -> None:
         available, schema_dir = backends.locate_user_theme_schema()
@@ -106,7 +116,7 @@ class ShellBackendTests(unittest.TestCase):
         report = self.backend.apply(self._context(mode="light"))
         self.assertEqual(report.status, "applied")
         self.assertEqual(report.detail, "monet-gnome · light")
-        self.assertEqual(report.warnings, [])
+        self.assertEqual(report.warnings, [SHELL_LOGIN_WARNING])
 
         css_path = shell_theme.css_path()
         self.assertTrue(css_path.is_file())
@@ -118,10 +128,23 @@ class ShellBackendTests(unittest.TestCase):
         self.assertIn(self.palette.light["primary"], css)
         self.assertNotIn("-st-accent", css)
 
-        self.assertEqual(_user_theme_name(), shell_theme.SHELL_THEME_NAME)
-        self.assertEqual(
-            _enabled(), ["dash-to-dock@example.com", USER_THEME_EXTENSION]
+        extension_dir = shell_extension.extension_dir()
+        metadata = json.loads(
+            (extension_dir / "metadata.json").read_text(encoding="utf-8")
         )
+        self.assertEqual(metadata["uuid"], shell_extension.EXTENSION_UUID)
+        self.assertEqual(metadata["session-modes"], ["user", "unlock-dialog"])
+        extension_js = (extension_dir / "extension.js").read_text(encoding="utf-8")
+        self.assertIn("Main.setThemeStylesheet", extension_js)
+        self.assertIn("Main.loadTheme", extension_js)
+
+        self.assertEqual(_user_theme_name(), shell_theme.SHELL_THEME_NAME)
+        expected_enabled = [
+            "dash-to-dock@example.com",
+            shell_extension.EXTENSION_UUID,
+            USER_THEME_EXTENSION,
+        ]
+        self.assertEqual(_enabled(), expected_enabled)
         self.assertEqual(_disabled(), ["other@example.com"])
 
         state = State()
@@ -133,6 +156,9 @@ class ShellBackendTests(unittest.TestCase):
         )
         self.assertIn(str(css_path), state.data["files"])
         self.assertFalse(state.data["files"][str(css_path)]["existed"])
+        for path in shell_extension.files():
+            self.assertIn(str(path), state.data["files"])
+            self.assertFalse(state.data["files"][str(path)]["existed"])
 
         # Re-applying must not overwrite the remembered originals and must not
         # duplicate the extension entry.
@@ -140,14 +166,15 @@ class ShellBackendTests(unittest.TestCase):
         second = self.backend.apply(self._context(mode="dark", state=second_state))
         self.assertEqual(second.status, "applied")
         self.assertEqual(second.detail, "monet-gnome · dark")
-        self.assertEqual(_enabled(), ["dash-to-dock@example.com", USER_THEME_EXTENSION])
+        self.assertEqual(second.warnings, [])
+        self.assertEqual(_enabled(), expected_enabled)
         self.assertEqual(_disabled(), ["other@example.com"])
         self.assertEqual(
             second_state.data["original"][SHELL_THEME_NAME_KEY], "Adwaita-old"
         )
         self.assertIn(self.palette.dark["primary"], css_path.read_text(encoding="utf-8"))
 
-    def test_apply_omits_extension_originals_when_nothing_changed(self) -> None:
+    def test_apply_remembers_extension_lists_when_our_extension_is_added(self) -> None:
         self._seed_settings(
             name="",
             enabled=[USER_THEME_EXTENSION],
@@ -157,8 +184,49 @@ class ShellBackendTests(unittest.TestCase):
         self.assertEqual(report.status, "applied")
         state = State()
         self.assertEqual(state.data["original"].get(SHELL_THEME_NAME_KEY), "")
-        self.assertNotIn(SHELL_ENABLED_KEY, state.data["original"])
+        self.assertEqual(
+            state.data["original"][SHELL_ENABLED_KEY], [USER_THEME_EXTENSION]
+        )
         self.assertNotIn(SHELL_DISABLED_KEY, state.data["original"])
+        self.assertEqual(
+            _enabled(), [USER_THEME_EXTENSION, shell_extension.EXTENSION_UUID]
+        )
+
+    def test_apply_without_user_theme_extension(self) -> None:
+        if gsettings.has_key(backends.SHELL_SCHEMA, "enabled-extensions"):
+            gsettings.set_strv(
+                backends.SHELL_SCHEMA, "enabled-extensions", ["dash-to-dock@example.com"]
+            )
+        if gsettings.has_key(backends.SHELL_SCHEMA, "disabled-extensions"):
+            gsettings.set_strv(backends.SHELL_SCHEMA, "disabled-extensions", ["other@example.com"])
+        with mock.patch.object(
+            backends, "locate_user_theme_schema", return_value=(False, None)
+        ):
+            report = self.backend.apply(self._context(mode="dark"))
+            self.assertEqual(report.status, "applied")
+            self.assertEqual(report.warnings, [SHELL_LOGIN_WARNING])
+            self.assertEqual(
+                _enabled(),
+                ["dash-to-dock@example.com", shell_extension.EXTENSION_UUID],
+            )
+            self.assertEqual(_disabled(), ["other@example.com"])
+            self.assertEqual(_user_theme_name(), "")
+            for path in shell_extension.files():
+                self.assertTrue(path.is_file(), path)
+            state = State()
+            self.assertNotIn(SHELL_THEME_NAME_KEY, state.data["original"])
+            self.assertEqual(
+                state.data["original"][SHELL_ENABLED_KEY], ["dash-to-dock@example.com"]
+            )
+            self.assertNotIn(SHELL_DISABLED_KEY, state.data["original"])
+
+            reset = self.backend.reset(State())
+            self.assertEqual(reset.status, "applied")
+            self.assertFalse(shell_extension.extension_dir().exists())
+            self.assertFalse(shell_theme.css_path().exists())
+            self.assertEqual(_user_theme_name(), "")
+            self.assertEqual(_enabled(), ["dash-to-dock@example.com"])
+            self.assertEqual(_disabled(), ["other@example.com"])
 
     def test_reset_restores_original_non_empty_name_and_extension_lists(self) -> None:
         self._seed_settings()
@@ -177,6 +245,7 @@ class ShellBackendTests(unittest.TestCase):
         )
         self.assertFalse(shell_theme.css_path().exists())
         self.assertFalse(shell_theme.theme_root().exists())
+        self.assertFalse(shell_extension.extension_dir().exists())
         state = State()
         self.assertEqual(state.data["original"], {})
         self.assertEqual(state.data["files"], {})
@@ -204,6 +273,7 @@ class ShellBackendTests(unittest.TestCase):
         self.assertEqual(_user_theme_name(), "")
         self.assertFalse(shell_theme.css_path().exists())
         self.assertFalse(shell_theme.theme_root().exists())
+        self.assertFalse(shell_extension.extension_dir().exists())
 
     def test_apply_when_name_is_already_monet_toggles_through_empty(self) -> None:
         _set_user_theme_name(shell_theme.SHELL_THEME_NAME)
@@ -251,6 +321,7 @@ class ShellBackendTests(unittest.TestCase):
         self.assertEqual(disabled.status, "skipped")
         self.assertIn("theme removed and settings restored", disabled.detail)
         self.assertFalse(shell_theme.css_path().exists())
+        self.assertFalse(shell_extension.extension_dir().exists())
         self.assertEqual(_user_theme_name(), "Adwaita-old")
         self.assertEqual(_enabled(), ["dash-to-dock@example.com"])
         self.assertEqual(
@@ -269,6 +340,7 @@ class ShellBackendTests(unittest.TestCase):
         self.assertEqual(report.detail, "monet-gnome · light (dry run)")
         self.assertFalse(shell_theme.css_path().exists())
         self.assertFalse(shell_theme.theme_root().exists())
+        self.assertFalse(shell_extension.extension_dir().exists())
         self.assertEqual(_user_theme_name(), "Adwaita-old")
         self.assertEqual(_enabled(), ["dash-to-dock@example.com"])
         self.assertEqual(
@@ -295,6 +367,7 @@ class ShellBackendTests(unittest.TestCase):
         )
         # The theme is still installed and selected.
         self.assertTrue(shell_theme.css_path().is_file())
+        self.assertTrue((shell_extension.extension_dir() / "extension.js").is_file())
         self.assertEqual(_user_theme_name(), shell_theme.SHELL_THEME_NAME)
 
     def _reset_user_extensions_flag(self) -> None:
@@ -303,43 +376,34 @@ class ShellBackendTests(unittest.TestCase):
             settings.set_boolean("disable-user-extensions", False)
             gsettings.sync()
 
-    def test_unavailable_schema_or_template_reports_and_cleans_up(self) -> None:
+    def test_unavailable_template_reports_and_cleans_up(self) -> None:
         self._seed_settings()
         self.backend.apply(self._context())
         self.assertTrue(shell_theme.css_path().is_file())
+        self.assertTrue((shell_extension.extension_dir() / "extension.js").is_file())
 
-        # Missing user-theme schema while a previous theme is active.
+        # Missing stylesheet resources while a previous theme is active.
         with mock.patch.object(
-            backends, "locate_user_theme_schema", return_value=(False, None)
+            shell_theme, "available", return_value=(False, "Shell resources missing")
         ):
             dry = self.backend.apply(self._context(dry_run=True))
             self.assertEqual(dry.status, "unavailable")
-            self.assertIn("User Themes extension", dry.detail)
-            self.assertIn("would remove previous theme", dry.detail)
+            self.assertEqual(dry.detail, "Shell resources missing · would remove previous theme")
             self.assertTrue(shell_theme.css_path().is_file())
+            self.assertTrue((shell_extension.extension_dir() / "extension.js").is_file())
 
             report = self.backend.apply(self._context())
             self.assertEqual(report.status, "unavailable")
-            self.assertIn("User Themes extension", report.detail)
-            self.assertIn("previous theme removed", report.detail)
+            self.assertEqual(report.detail, "Shell resources missing · previous theme removed")
             self.assertFalse(shell_theme.css_path().exists())
+            self.assertFalse(shell_extension.extension_dir().exists())
             self.assertEqual(_enabled(), ["dash-to-dock@example.com"])
             self.assertEqual(
                 _disabled(), [USER_THEME_EXTENSION, "other@example.com"]
             )
-        # Without the user-theme schema the stored name cannot be written back.
-        self.assertEqual(_user_theme_name(), shell_theme.SHELL_THEME_NAME)
+            self.assertEqual(_user_theme_name(), "Adwaita-old")
 
-        # Missing stylesheet resources.
-        with mock.patch.object(
-            shell_theme, "available", return_value=(False, "Shell resources missing")
-        ):
-            report = self.backend.apply(self._context())
-            self.assertEqual(report.status, "unavailable")
-            self.assertEqual(report.detail, "Shell resources missing")
-            self.assertFalse(shell_theme.css_path().exists())
-
-        # A rendering error leaves the theme untouched.
+        # A rendering error leaves a previous theme untouched.
         self.backend.apply(self._context())
         before = shell_theme.css_path().read_text(encoding="utf-8")
         with mock.patch.object(
@@ -351,6 +415,7 @@ class ShellBackendTests(unittest.TestCase):
             self.assertEqual(report.status, "error")
             self.assertEqual(report.detail, "render failed")
             self.assertEqual(shell_theme.css_path().read_text(encoding="utf-8"), before)
+            self.assertTrue((shell_extension.extension_dir() / "extension.js").is_file())
 
     def test_reset_dry_run_changes_nothing(self) -> None:
         self._seed_settings()
@@ -359,9 +424,15 @@ class ShellBackendTests(unittest.TestCase):
         self.assertEqual(report.status, "applied")
         self.assertIn("dry run", report.detail)
         self.assertTrue(shell_theme.css_path().is_file())
+        self.assertTrue((shell_extension.extension_dir() / "extension.js").is_file())
         self.assertEqual(_user_theme_name(), shell_theme.SHELL_THEME_NAME)
         self.assertEqual(
-            _enabled(), ["dash-to-dock@example.com", USER_THEME_EXTENSION]
+            _enabled(),
+            [
+                "dash-to-dock@example.com",
+                shell_extension.EXTENSION_UUID,
+                USER_THEME_EXTENSION,
+            ],
         )
         self.assertEqual(State().data["original"][SHELL_THEME_NAME_KEY], "Adwaita-old")
 
@@ -378,6 +449,40 @@ class ShellBackendTests(unittest.TestCase):
         self.assertEqual(css_path.read_text(encoding="utf-8"), original_css)
         # A directory holding the restored file is not removed.
         self.assertTrue(css_path.parent.is_dir())
+
+    def test_existing_extension_files_are_backed_up_and_restored(self) -> None:
+        extension_dir = shell_extension.extension_dir()
+        extension_dir.mkdir(parents=True, exist_ok=True)
+        old_js = extension_dir / "extension.js"
+        old_metadata = extension_dir / "metadata.json"
+        old_js.write_text("// custom extension\n", encoding="utf-8")
+        old_metadata.write_text("{}\n", encoding="utf-8")
+        report = self.backend.apply(self._context())
+        self.assertEqual(report.status, "applied")
+        self.assertIn(SHELL_LOGIN_WARNING, report.warnings)
+        self.assertNotEqual(old_js.read_text(encoding="utf-8"), "// custom extension\n")
+        state = State()
+        self.assertTrue(state.data["files"][str(old_js)]["existed"])
+        self.assertTrue(state.data["files"][str(old_metadata)]["existed"])
+        self.backend.reset(State())
+        self.assertEqual(old_js.read_text(encoding="utf-8"), "// custom extension\n")
+        self.assertEqual(old_metadata.read_text(encoding="utf-8"), "{}\n")
+        self.assertTrue(extension_dir.is_dir())
+
+    def test_extension_update_warns_until_next_apply(self) -> None:
+        first = self.backend.apply(self._context())
+        self.assertEqual(first.warnings, [SHELL_LOGIN_WARNING])
+        second = self.backend.apply(self._context(mode="light"))
+        self.assertEqual(second.warnings, [])
+        extension_js = shell_extension.extension_dir() / "extension.js"
+        extension_js.write_text("// stale\n", encoding="utf-8")
+        updated = self.backend.apply(self._context(mode="dark"))
+        self.assertEqual(updated.warnings, [SHELL_LOGIN_WARNING])
+        self.assertEqual(
+            extension_js.read_text(encoding="utf-8"), shell_extension.extension_js()
+        )
+        again = self.backend.apply(self._context(mode="light"))
+        self.assertEqual(again.warnings, [])
 
     def test_render_error_does_not_write_or_alter_settings(self) -> None:
         self._seed_settings()
