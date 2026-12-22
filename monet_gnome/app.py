@@ -90,6 +90,18 @@ SWITCH_CONFIG = (
         "Generates a native Monet light/dark theme family and selects it in Zed",
     ),
     (
+        "apply_vscode",
+        "vscode",
+        "VS Code",
+        "Generates a Monet light/dark theme extension and selects it in VS Code",
+    ),
+    (
+        "apply_firefox",
+        "firefox",
+        "Firefox",
+        "Themes Firefox browser chrome, new tab and home page with user CSS",
+    ),
+    (
         "apply_shell",
         "shell",
         "GNOME Shell",
