@@ -81,7 +81,7 @@ SWITCH_CONFIG = (
         "apply_shell",
         "shell",
         "GNOME Shell",
-        "Generates a Material Shell theme for the panel, overview and lock screen via User Themes",
+        "Generates a Material Shell theme for the panel, overview and lock screen via Monet's Shell extension",
     ),
     (
         "apply_gdm",
