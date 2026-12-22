@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest import mock
 
 from tests.common import WALLPAPER, reset_environment, patch_user_systemd  # noqa: F401
-from monet_gnome import backends, colors, gsettings, gtk_css, paths, shell_theme
+from monet_gnome import backends, colors, firefox, gsettings, gtk_css, paths, shell_theme, vscode
 from monet_gnome.config import Config, load_config
 from monet_gnome.engine import Engine, resolve_mode, uri_to_path
 from monet_gnome.matugen import MatugenError
@@ -59,6 +59,8 @@ class EngineFlowTests(unittest.TestCase):
                 "gtk3": "applied",
                 "ptyxis": "applied",
                 "zed": "applied",
+                "vscode": "applied",
+                "firefox": "applied",
                 "qt": "applied",
                 "flatpak": "skipped",
                 "shell": "applied",
@@ -196,6 +198,8 @@ class EngineFlowTests(unittest.TestCase):
         config.apply_gtk3 = False
         config.apply_ptyxis = False
         config.apply_zed = False
+        config.apply_vscode = False
+        config.apply_firefox = False
         config.apply_qt = False
         config.apply_shell = False
         config.sync_accent = False
@@ -209,6 +213,8 @@ class EngineFlowTests(unittest.TestCase):
                 "gtk3": "skipped",
                 "ptyxis": "skipped",
                 "zed": "skipped",
+                "vscode": "skipped",
+                "firefox": "skipped",
                 "qt": "skipped",
                 "flatpak": "skipped",
                 "shell": "skipped",
@@ -221,6 +227,8 @@ class EngineFlowTests(unittest.TestCase):
         self.assertIn("restored", details["gtk3"])
         self.assertIn("removed", details["ptyxis"].lower())
         self.assertIn("removed", details["zed"].lower())
+        self.assertIn("removed", details["vscode"].lower())
+        self.assertIn("removed", details["firefox"].lower())
         self.assertIn("removed", details["qt"])
         self.assertIn("removed", details["shell"])
         self.assertIn("restored", details["shell"])
@@ -231,6 +239,15 @@ class EngineFlowTests(unittest.TestCase):
         self.assertFalse(backends.ptyxis.palette_path().exists())
         self.assertFalse(backends.zed.theme_path().exists())
         self.assertFalse(backends.zed.settings_path().exists())
+        for target in vscode.targets():
+            self.assertFalse(target.settings.exists())
+            self.assertFalse((target.extensions / vscode.THEME_DIR_NAME).exists())
+        for profile in firefox.profiles():
+            self.assertFalse((profile / "chrome" / firefox.CHROME_STYLESHEET).exists())
+            self.assertFalse((profile / "chrome" / firefox.NEWTAB_STYLESHEET).exists())
+            self.assertFalse((profile / "chrome" / "userChrome.css").exists())
+            self.assertFalse((profile / "chrome" / "userContent.css").exists())
+            self.assertFalse((profile / "user.js").exists())
         self.assertFalse(backends.QT_ENV_FILE.exists())
         self.assertFalse(shell_theme.css_path().exists())
         self.assertFalse(shell_theme.theme_root().exists())
@@ -329,6 +346,15 @@ class EngineFlowTests(unittest.TestCase):
         self.assertFalse(backends.ptyxis.palette_path().exists())
         self.assertFalse(backends.zed.theme_path().exists())
         self.assertFalse(backends.zed.settings_path().exists())
+        for target in vscode.targets():
+            self.assertFalse(target.settings.exists())
+            self.assertFalse((target.extensions / vscode.THEME_DIR_NAME).exists())
+        for profile in firefox.profiles():
+            self.assertFalse((profile / "chrome" / firefox.CHROME_STYLESHEET).exists())
+            self.assertFalse((profile / "chrome" / firefox.NEWTAB_STYLESHEET).exists())
+            self.assertFalse((profile / "chrome" / "userChrome.css").exists())
+            self.assertFalse((profile / "chrome" / "userContent.css").exists())
+            self.assertFalse((profile / "user.js").exists())
         self.assertFalse(backends.QT_ENV_FILE.exists())
         self.assertFalse(shell_theme.css_path().exists())
         self.assertFalse(paths.STATE_FILE.exists())
@@ -556,6 +582,7 @@ class FlatpakBackendTests(unittest.TestCase):
             self.assertFalse(backend.available()[0])
             report = backend.apply(self._context(state))
             self.assertEqual(report.status, "unavailable")
+            self.assertTrue(report.ok)
             reset = backend.reset(state)
             self.assertEqual(reset.status, "skipped")
 
@@ -566,6 +593,7 @@ class FlatpakBackendTests(unittest.TestCase):
             report = backend.apply(self._context(state))
             self.assertEqual(report.status, "error")
             self.assertIn("boom", report.detail)
+            self.assertFalse(report.ok)
 
     def test_dry_run_does_not_call_flatpak(self) -> None:
         fake = FakeFlatpak()
