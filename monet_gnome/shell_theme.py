@@ -4,8 +4,8 @@ GNOME Shell's default theme is shipped as a compiled GResource containing
 ``gnome-shell-dark.css`` and ``gnome-shell-light.css``.  Rather than copying or
 redistributing that stylesheet, Monet reads the version installed on the
 machine and recolors its literal colors and accent tokens into the active
-Material palette.  The result is written as an ordinary user theme that the
-standard *User Themes* extension can load.
+Material palette.  The result is written as an ordinary user theme that
+Monet's per-user Shell extension loads on the desktop and lock screen.
 """
 
 from __future__ import annotations
