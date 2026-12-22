@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import apps, colors, gdm_helper, gsettings, gtk_css, paths, shell_theme
+from . import apps, colors, gdm_helper, gsettings, gtk_css, paths, shell_extension, shell_theme
 from .config import Config
 from .palette import Palette
 from .state import State
@@ -603,7 +603,7 @@ class FlatpakBackend(Backend):
 
 
 # ---------------------------------------------------------------------------
-# GNOME Shell (User Themes extension)
+# GNOME Shell (Monet's per-user extension + optional User Themes bridge)
 
 
 SHELL_SCHEMA = "org.gnome.shell"
@@ -612,6 +612,10 @@ USER_THEME_EXTENSION = "user-theme@gnome-shell-extensions.gcampax.github.com"
 SHELL_THEME_NAME_KEY = "shell-theme-name"
 SHELL_ENABLED_KEY = "shell-enabled-extensions"
 SHELL_DISABLED_KEY = "shell-disabled-extensions"
+SHELL_LOGIN_WARNING = (
+    "Log out and back in once to activate Monet's GNOME Shell extension "
+    "(needed for lock-screen theming)"
+)
 
 
 def user_theme_schema_dirs() -> list[Path]:
@@ -658,9 +662,14 @@ def locate_user_theme_schema() -> tuple[bool, Path | None]:
 
 def _shell_settings_present(state: State) -> bool:
     original = state.data.get("original", {})
-    return any(
+    files = state.data.get("files", {})
+    if any(
         key in original for key in (SHELL_THEME_NAME_KEY, SHELL_ENABLED_KEY, SHELL_DISABLED_KEY)
-    ) or str(shell_theme.css_path()) in state.data.get("files", {})
+    ):
+        return True
+    if str(shell_theme.css_path()) in files:
+        return True
+    return any(str(path) in files for path in shell_extension.files())
 
 
 class ShellBackend(Backend):
@@ -671,36 +680,53 @@ class ShellBackend(Backend):
         template_ok, template_detail = shell_theme.available()
         if not template_ok:
             return False, template_detail
-        if not locate_user_theme_schema()[0]:
-            return (
-                False,
-                "Install the User Themes extension (package gnome-shell-extensions)",
-            )
-        return True, "Recolors the panel, overview, OSDs and lock screen via User Themes"
+        return True, "Recolors the panel, overview, OSDs, desktop and lock screen"
 
-    def _ensure_extension_enabled(self, state: State) -> list[str]:
+    def _ensure_extension_enabled(self, state: State, *, schema_ok: bool) -> list[str]:
         warnings: list[str] = []
         if gsettings.get_boolean(SHELL_SCHEMA, "disable-user-extensions", False):
             warnings.append("User extensions are disabled in GNOME Shell; enable them to see the theme")
-        if gsettings.has_key(SHELL_SCHEMA, "enabled-extensions"):
-            enabled = gsettings.get_strv(SHELL_SCHEMA, "enabled-extensions", [])
-            if USER_THEME_EXTENSION not in enabled:
-                state.remember_original(SHELL_ENABLED_KEY, list(enabled))
-                if not gsettings.set_strv(
-                    SHELL_SCHEMA, "enabled-extensions", [*enabled, USER_THEME_EXTENSION]
-                ):
-                    warnings.append("Could not enable the User Themes extension")
-        if gsettings.has_key(SHELL_SCHEMA, "disabled-extensions"):
-            disabled = gsettings.get_strv(SHELL_SCHEMA, "disabled-extensions", [])
-            if USER_THEME_EXTENSION in disabled:
-                state.remember_original(SHELL_DISABLED_KEY, list(disabled))
-                if not gsettings.set_strv(
-                    SHELL_SCHEMA,
-                    "disabled-extensions",
-                    [item for item in disabled if item != USER_THEME_EXTENSION],
-                ):
-                    warnings.append("Could not remove User Themes from disabled extensions")
+        targets = [(shell_extension.EXTENSION_UUID, "Monet GNOME Shell")]
+        if schema_ok:
+            # Optional bridge: while the user session is still running the old
+            # Shell process, User Themes can reload the stylesheet immediately.
+            # Monet's own extension takes over after the next login.
+            targets.append((USER_THEME_EXTENSION, "User Themes"))
+        for extension_uuid, label in targets:
+            if gsettings.has_key(SHELL_SCHEMA, "enabled-extensions"):
+                enabled = gsettings.get_strv(SHELL_SCHEMA, "enabled-extensions", [])
+                if extension_uuid not in enabled:
+                    state.remember_original(SHELL_ENABLED_KEY, list(enabled))
+                    if not gsettings.set_strv(
+                        SHELL_SCHEMA, "enabled-extensions", [*enabled, extension_uuid]
+                    ):
+                        warnings.append(f"Could not enable the {label} extension")
+            if gsettings.has_key(SHELL_SCHEMA, "disabled-extensions"):
+                disabled = gsettings.get_strv(SHELL_SCHEMA, "disabled-extensions", [])
+                if extension_uuid in disabled:
+                    state.remember_original(SHELL_DISABLED_KEY, list(disabled))
+                    if not gsettings.set_strv(
+                        SHELL_SCHEMA,
+                        "disabled-extensions",
+                        [item for item in disabled if item != extension_uuid],
+                    ):
+                        warnings.append(f"Could not remove {label} from disabled extensions")
         return warnings
+
+    def _install_extension(self, state: State) -> bool:
+        changed = False
+        for path, content in shell_extension.files().items():
+            state.backup_file(path)
+            try:
+                existing = path.read_text(encoding="utf-8")
+            except OSError:
+                existing = None
+            if existing == content:
+                continue
+            path.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write(path, content, mode=0o644)
+            changed = True
+        return changed
 
     def _restore_settings(self, state: State) -> None:
         original = state.data.get("original", {})
@@ -744,7 +770,14 @@ class ShellBackend(Backend):
         css = shell_theme.css_path()
         if str(css) in state.data.get("files", {}):
             state.restore_file(css)
-        for directory in (shell_theme.theme_dir(), shell_theme.theme_root()):
+        for path in shell_extension.files():
+            if str(path) in state.data.get("files", {}):
+                state.restore_file(path)
+        for directory in (
+            shell_theme.theme_dir(),
+            shell_theme.theme_root(),
+            shell_extension.extension_dir(),
+        ):
             try:
                 directory.rmdir()
             except OSError:
@@ -773,12 +806,8 @@ class ShellBackend(Backend):
             )
             return BackendReport(self.key, self.title, "skipped", detail)
 
-        if not template_ok or not schema_ok:
-            detail = (
-                template_detail
-                if not template_ok
-                else "Install the User Themes extension (package gnome-shell-extensions)"
-            )
+        if not template_ok:
+            detail = template_detail
             if _shell_settings_present(context.state):
                 self._cleanup(context.state, context.dry_run)
                 detail += (
@@ -798,8 +827,20 @@ class ShellBackend(Backend):
             css = shell_theme.css_path()
             context.state.backup_file(css)
             atomic_write(css, stylesheet, mode=0o644)
-            warnings.extend(self._ensure_extension_enabled(context.state))
-            if not self._apply_settings(context.state, schema_dir):
+            try:
+                extension_changed = self._install_extension(context.state)
+            except OSError as error:
+                return BackendReport(
+                    self.key,
+                    self.title,
+                    "error",
+                    f"Could not install GNOME Shell extension: {error}",
+                    warnings,
+                )
+            if extension_changed:
+                warnings.append(SHELL_LOGIN_WARNING)
+            warnings.extend(self._ensure_extension_enabled(context.state, schema_ok=schema_ok))
+            if schema_ok and not self._apply_settings(context.state, schema_dir):
                 return BackendReport(
                     self.key,
                     self.title,
