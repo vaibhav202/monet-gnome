@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.monetgnome.Monet</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Monet</name>
+  <summary>Material You theming for GNOME</summary>
+  <description>
+    <p>
+      Monet builds a full Material You color scheme from your wallpaper and themes
+      GTK4/libadwaita, GTK3, Qt and Flatpak apps plus the GNOME Shell to match it.
+    </p>
+    <ul>
+      <li>Live light and dark previews with copyable color swatches</li>
+      <li>Ten Material schemes, custom seeds and wallpaper source colors</li>
+      <li>matugen palette engine with a built-in OKLCH fallback</li>
+      <li>GNOME Shell user theme generated from the installed Shell stylesheet,
+          covering the panel, overview, dash, OSDs, dialogs and lock screen</li>
+      <li>Automatic re-theming when your wallpaper or dark mode changes</li>
+      <li>Preserves your own CSS and settings, with a clean one-click reset
+          that also restores your previous Shell theme and User Themes settings</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">io.github.monetgnome.Monet.desktop</launchable>
+  <provides>
+    <binary>monet-gnome</binary>
+  </provides>
+  <developer id="io.github.monetgnome">
+    <name>Monet GNOME contributors</name>
+  </developer>
+  <url type="homepage">https://github.com/vaibhav202/monet-gnome</url>
+  <url type="bugtracker">https://github.com/vaibhav202/monet-gnome/issues</url>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.1.0" date="2026-12-20">
+      <description>
+        <p>First release of the Monet control center, engine, daemon, GNOME Shell
+        theming and installers.</p>
+      </description>
+    </release>
+  </releases>
+</component>
