@@ -17,8 +17,10 @@
       <li>GNOME Shell user theme generated from the installed Shell stylesheet,
           covering the panel, overview, dash, OSDs, dialogs and lock screen</li>
       <li>Automatic re-theming when your wallpaper or dark mode changes</li>
+      <li>Monet's own small per-user Shell extension keeps the generated theme
+          active on the desktop and lock screen</li>
       <li>Preserves your own CSS and settings, with a clean one-click reset
-          that also restores your previous Shell theme and User Themes settings</li>
+          that also restores your previous Shell extension and theme settings</li>
     </ul>
   </description>
   <launchable type="desktop-id">io.github.monetgnome.Monet.desktop</launchable>
