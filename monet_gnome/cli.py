@@ -557,7 +557,7 @@ def build_parser() -> argparse.ArgumentParser:
         ("apply_gtk3", "GTK3"),
         ("apply_qt", "Qt"),
         ("apply_flatpak", "Flatpak"),
-        ("apply_shell", "GNOME Shell theming (User Themes extension)"),
+        ("apply_shell", "GNOME Shell theming (Monet's Shell extension)"),
         ("apply_gdm", "GDM login-screen theming (asks for admin authorization once)"),
         ("sync_accent", "GNOME accent sync"),
         ("modern_gtk3", "modern GTK3 tweaks"),
