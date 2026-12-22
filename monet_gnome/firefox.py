@@ -15,6 +15,7 @@ import configparser
 import shutil
 from pathlib import Path
 
+from . import paths
 from .state import State
 from .theme_document import ModeTheme, ThemeDocument
 from .util import atomic_write, read_text
@@ -38,6 +39,7 @@ def _home() -> Path:
 def profile_bases() -> list[Path]:
     home = _home()
     return [
+        paths.CONFIG_HOME / "mozilla" / "firefox",
         home / ".mozilla" / "firefox",
         home / ".var" / "app" / "org.mozilla.firefox" / ".mozilla" / "firefox",
         home / "snap" / "firefox" / "common" / ".mozilla" / "firefox",
