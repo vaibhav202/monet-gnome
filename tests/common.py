@@ -25,7 +25,7 @@ import gi  # noqa: E402
 gi.require_version("GdkPixbuf", "2.0")
 from gi.repository import GdkPixbuf, Gio, GLib  # noqa: E402
 
-from monet_gnome import backends, engine, gsettings, paths, shell_theme  # noqa: E402
+from monet_gnome import backends, engine, gsettings, paths, shell_extension, shell_theme  # noqa: E402
 
 WALLPAPER = TEST_ROOT / "wallpaper.png"
 WALLPAPER_ALT = TEST_ROOT / "wallpaper-alt.png"
@@ -133,8 +133,9 @@ def reset_environment() -> None:
     # Files Monet writes live directly under CONFIG_HOME as well.
     for name in ("gtk-3.0", "gtk-4.0", "environment.d"):
         shutil.rmtree(paths.CONFIG_HOME / name, ignore_errors=True)
-    # Generated GNOME Shell user themes live under DATA_HOME/themes.
+    # Generated GNOME Shell user themes and Monet's extension live under DATA_HOME.
     shutil.rmtree(shell_theme.theme_root(), ignore_errors=True)
+    shutil.rmtree(shell_extension.extension_dir(), ignore_errors=True)
     paths.ensure_directories()
     engine._SOURCE_COLOR_CACHE.clear()
     # Clear cached GSettings wrappers and stylesheet caches.
