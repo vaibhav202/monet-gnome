@@ -143,6 +143,7 @@ def reset_environment() -> None:
         "Code - Insiders",
         "Code - OSS",
         "VSCodium",
+        "mozilla",
     ):
         shutil.rmtree(paths.CONFIG_HOME / name, ignore_errors=True)
     # Home-relative app files (extensions, Firefox profiles, Flatpak/Snap data).
