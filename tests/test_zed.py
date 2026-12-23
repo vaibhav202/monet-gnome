@@ -13,6 +13,22 @@ from monet_gnome.state import State
 from monet_gnome.theme_document import ThemeDocument
 
 HEX_RE = re.compile(r"^#[0-9a-f]{6}([0-9a-f]{2})?$")
+
+
+def _contrast(first: str, second: str) -> float:
+    """WCAG relative-luminance contrast ratio between two RGB hex colors."""
+
+    def channel(value: int) -> float:
+        value /= 255.0
+        return value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4
+
+    def luminance(hex_color: str) -> float:
+        red, green, blue = (int(hex_color[i : i + 2], 16) for i in (1, 3, 5))
+        return 0.2126 * channel(red) + 0.7152 * channel(green) + 0.0722 * channel(blue)
+
+    first_lum, second_lum = luminance(first), luminance(second)
+    higher, lower = max(first_lum, second_lum), min(first_lum, second_lum)
+    return (higher + 0.05) / (lower + 0.05)
 SETTINGS_FIXTURE = """// Zed settings
 //
 // Keep these comments.
@@ -93,6 +109,38 @@ class ZedTests(unittest.TestCase):
             f"{dark_theme.syntax['keyword']}ff",
         )
         self.assertNotEqual(light["background"], dark["background"])
+
+    def test_borders_are_subtle_state_layers(self) -> None:
+        data = json.loads(zed.render_theme(self.document))
+        for theme, mode in zip(
+            data["themes"], (self.document.light, self.document.dark)
+        ):
+            style = theme["style"]
+            background = mode.ui["background"]
+            # Blended toward the surface instead of the raw outline roles.
+            self.assertNotEqual(style["border"], f"{mode.ui['outline']}ff")
+            self.assertNotEqual(
+                style["border.variant"], f"{mode.ui['outline_variant']}ff"
+            )
+            # Well below the raw outline contrast (~5-7x) but still visible.
+            self.assertLess(_contrast(style["border"][:7], background), 2.5)
+            self.assertGreater(_contrast(style["border"][:7], background), 1.05)
+            self.assertLess(_contrast(style["border.variant"][:7], background), 2.0)
+            self.assertLess(
+                _contrast(style["pane_group.border"][:7], background), 2.0
+            )
+            for name in ("hidden.border", "ignored.border", "unreachable.border"):
+                self.assertLess(_contrast(style[name][:7], background), 2.0)
+                self.assertNotEqual(style[name], style["border.focused"])
+            # Focus and selection keep the accent role for clear distinction.
+            self.assertEqual(style["border.focused"], f"{mode.ui['border_focus']}ff")
+            self.assertEqual(style["border.selected"], f"{mode.ui['accent']}ff")
+            self.assertEqual(
+                style["pane.focused_border"], f"{mode.ui['border_focus']}ff"
+            )
+            self.assertGreater(
+                _contrast(style["border.focused"][:7], background), 2.5
+            )
 
     def test_parse_jsonc_handles_comments_and_trailing_commas(self) -> None:
         fixture = """{
