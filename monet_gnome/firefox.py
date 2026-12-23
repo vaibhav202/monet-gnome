@@ -5,8 +5,16 @@ Firefox loads user CSS from each profile's ``chrome`` directory once
 ``user.js``.  Monet writes two generated stylesheets per profile (browser
 chrome and the native new-tab/home page), prepends marked ``@import`` blocks to
 ``userChrome.css`` and ``userContent.css``, and appends a marked ``user_pref``
-block to ``user.js``.  These internal CSS variables are best-effort because
-Firefox does not expose a stable theme API.
+block to ``user.js``.
+
+The stylesheets define private ``--monet-*`` tokens in light/dark ``:root``
+blocks and map Firefox's modern design tokens onto them, so the whole toolbox,
+tabs, panels, menus, sidebar, URL bar, status panel and new-tab page follow
+the palette.  User-origin ``!important`` declarations beat Firefox's
+author-origin rules, which is what makes the mapping reliable; where Firefox
+redeclares tokens on individual elements (popups, the sidebar, the search
+handoff component) the tokens are redeclared on those elements directly.
+Firefox does not expose a stable theme API, so this stays best-effort.
 """
 
 from __future__ import annotations
@@ -103,70 +111,699 @@ def has_state(state: State) -> bool:
 # Stylesheet rendering
 
 
-def _alpha(value: str, alpha: str) -> str:
-    return f"#{value.lstrip('#').lower()}{alpha.lower()}"
+def _decls(variables: dict[str, str], indent: str = "  ") -> str:
+    return "\n".join(
+        f"{indent}{name}: {value} !important;" for name, value in variables.items()
+    )
 
 
-def _variables(variables: dict[str, str], indent: str = "    ") -> str:
-    return "\n".join(f"{indent}{name}: {value};" for name, value in variables.items())
+def _rule(
+    selector: str, declarations: dict[str, str], indent: str = ""
+) -> list[str]:
+    body = _decls(declarations, f"{indent}  ")
+    return [f"{indent}{selector} {{", body, f"{indent}}}"]
 
 
-def _chrome_variables(theme: ModeTheme) -> dict[str, str]:
+def _on_surface_layer(percent: int) -> str:
+    return f"color-mix(in srgb, var(--monet-on-surface) {percent}%, transparent)"
+
+
+def _outline_layer(percent: int) -> str:
+    return f"color-mix(in srgb, var(--monet-outline-variant) {percent}%, transparent)"
+
+
+def _monet_tokens(theme: ModeTheme, *, dark: bool) -> dict[str, str]:
     ui = theme.ui
+    tokens = {
+        f"--monet-{name.replace('_', '-')}": value.lower()
+        for name, value in ui.items()
+    }
+    if dark:
+        tokens["--monet-active-tab"] = ui["surface_high"].lower()
+        tokens["--monet-field"] = ui["surface_container"].lower()
+        tokens["--monet-field-focus"] = ui["surface_high"].lower()
+    else:
+        tokens["--monet-active-tab"] = ui["surface_lowest"].lower()
+        tokens["--monet-field"] = ui["surface_lowest"].lower()
+        tokens["--monet-field-focus"] = ui["surface_lowest"].lower()
+    return tokens
+
+
+def _button_tokens() -> dict[str, str]:
+    """Map Firefox's generated button token matrix onto palette roles."""
+    surface = "var(--monet-surface)"
+    surface_low = "var(--monet-surface-low)"
+    surface_container = "var(--monet-surface-container)"
+    surface_high = "var(--monet-surface-high)"
+    surface_highest = "var(--monet-surface-highest)"
+    accent = "var(--monet-accent)"
+    accent_container = "var(--monet-accent-container)"
+    error = "var(--monet-error)"
+    on_surface = "var(--monet-on-surface)"
+    on_accent = "var(--monet-on-accent)"
+    on_error = "var(--monet-on-error)"
+    outline = "var(--monet-outline)"
+    outline_variant = "var(--monet-outline-variant)"
+    disabled_bg = f"color-mix(in srgb, {on_surface} 10%, {surface})"
+    disabled_text = f"color-mix(in srgb, {on_surface} 40%, transparent)"
+
+    kinds = ("", "-primary", "-destructive", "-ghost", "-menu", "-muted", "-toolbar")
+    states = ("", "-hover", "-active", "-selected", "-disabled")
+    background = {
+        "": {
+            "": surface_container,
+            "-hover": surface_high,
+            "-active": surface_highest,
+            "-selected": accent_container,
+            "-disabled": disabled_bg,
+        },
+        "-primary": {
+            "": accent,
+            "-hover": accent,
+            "-active": accent,
+            "-selected": accent,
+            "-disabled": disabled_bg,
+        },
+        "-destructive": {
+            "": error,
+            "-hover": error,
+            "-active": error,
+            "-selected": error,
+            "-disabled": disabled_bg,
+        },
+        "-ghost": {
+            "": _on_surface_layer(8),
+            "-hover": _on_surface_layer(12),
+            "-active": _on_surface_layer(16),
+            "-selected": _on_surface_layer(16),
+            "-disabled": "transparent",
+        },
+        "-menu": {
+            "": "transparent",
+            "-hover": _on_surface_layer(10),
+            "-active": _on_surface_layer(14),
+            "-selected": f"color-mix(in srgb, {accent} 15%, transparent)",
+            "-disabled": "transparent",
+        },
+        "-muted": {
+            "": _on_surface_layer(10),
+            "-hover": _on_surface_layer(14),
+            "-active": _on_surface_layer(18),
+            "-selected": _on_surface_layer(18),
+            "-disabled": "transparent",
+        },
+        "-toolbar": {
+            "": "transparent",
+            "-hover": _on_surface_layer(8),
+            "-active": _on_surface_layer(12),
+            "-selected": _on_surface_layer(12),
+            "-disabled": "transparent",
+        },
+    }
+    text = {
+        "": on_surface,
+        "-primary": on_accent,
+        "-destructive": on_error,
+        "-ghost": on_surface,
+        "-menu": on_surface,
+        "-muted": on_surface,
+        "-toolbar": on_surface,
+    }
+    border = {
+        "": {
+            "": outline_variant,
+            "-hover": outline,
+            "-active": outline,
+            "-selected": accent,
+            "-disabled": _on_surface_layer(25),
+        },
+        "-primary": {state: "transparent" for state in states},
+        "-destructive": {state: "transparent" for state in states},
+        "-ghost": {state: "transparent" for state in states},
+        "-menu": {state: "transparent" for state in states},
+        "-muted": {state: "transparent" for state in states},
+        "-toolbar": {state: "transparent" for state in states},
+    }
+    tokens: dict[str, str] = {}
+    for kind in kinds:
+        for state in states:
+            tokens[f"--button-background-color{kind}{state}"] = background[kind][state]
+            tokens[f"--button-text-color{kind}{state}"] = (
+                disabled_text if state == "-disabled" else text[kind]
+            )
+            tokens[f"--button-border-color{kind}{state}"] = border[kind][state]
+    tokens.update(
+        {
+            "--button-icon-fill": on_surface,
+            "--button-icon-stroke": on_surface,
+            "--button-badge-background-color": accent,
+            "--button-attention-dot-color": accent,
+        }
+    )
+    return tokens
+
+
+def _token_map() -> dict[str, str]:
+    """Map Firefox's modern design tokens onto the ``--monet-*`` tokens.
+
+    The mapping is mode-agnostic: every value references ``--monet-*``
+    variables, which the light/dark ``:root`` blocks define per scheme.
+    """
+    surface_low = "var(--monet-surface-low)"
+    surface = "var(--monet-surface)"
+    surface_container = "var(--monet-surface-container)"
+    on_surface = "var(--monet-on-surface)"
+    on_surface_variant = "var(--monet-on-surface-variant)"
+    outline = "var(--monet-outline)"
+    outline_variant = "var(--monet-outline-variant)"
+    accent = "var(--monet-accent)"
+    accent_container = "var(--monet-accent-container)"
+    on_accent = "var(--monet-on-accent)"
+    on_accent_container = "var(--monet-on-accent-container)"
+    error = "var(--monet-error)"
+    error_container = "var(--monet-error-container)"
+    scrim = "var(--monet-scrim)"
+    card_box_shadow = f"0 1px 4px color-mix(in srgb, {scrim} 20%, transparent)"
+
+    tokens: dict[str, str] = {
+        # Legacy lightweight-theme tokens still used by older selectors.
+        "--lwt-accent-color": surface_low,
+        "--lwt-text-color": on_surface,
+        "--toolbar-bgcolor": surface_low,
+        "--toolbar-color": on_surface,
+        "--lwt-tab-text": on_surface,
+        "--tab-loading-fill": accent,
+        "--tab-selected-bgcolor": "var(--monet-active-tab)",
+        "--tab-selected-textcolor": on_surface,
+        "--tab-selected-outline-color": accent,
+        "--arrowpanel-background": surface_container,
+        "--arrowpanel-color": on_surface,
+        "--arrowpanel-border-color": outline_variant,
+        "--panel-background": surface_container,
+        "--panel-color": on_surface,
+        "--panel-separator-color": _outline_layer(60),
+        "--toolbarseparator-color": outline_variant,
+        "--tabs-border-color": outline_variant,
+        # Toolbox, toolbars and the content separator.
+        "--toolbox-background-color": surface_low,
+        "--toolbox-background-color-inactive": "var(--monet-surface-dim)",
+        "--toolbox-background-image": "none",
+        "--toolbox-text-color": on_surface,
+        "--toolbox-text-color-current": on_surface,
+        "--toolbox-text-color-inactive": on_surface_variant,
+        "--toolbar-background-color": surface_low,
+        "--toolbar-text-color": on_surface,
+        "--chrome-content-separator-color": outline_variant,
+        "--tabpanel-background-color": surface,
+        "--content-area-shadow": card_box_shadow,
+        "--tabs-navbar-separator-color": outline_variant,
+        "--tabs-navbar-separator-style": "solid",
+        # Toolbar buttons.
+        "--toolbarbutton-background-color": "transparent",
+        "--toolbarbutton-background-color-hover": _on_surface_layer(8),
+        "--toolbarbutton-background-color-active": _on_surface_layer(14),
+        "--toolbarbutton-background-color-disabled": "transparent",
+        "--toolbarbutton-icon-fill": on_surface,
+        "--toolbarbutton-icon-fill-hover": on_surface,
+        "--toolbarbutton-icon-fill-active": on_surface,
+        "--toolbarbutton-icon-fill-disabled": _on_surface_layer(40),
+        "--toolbarbutton-icon-fill-attention": accent,
+        "--toolbarbutton-icon-fill-attention-text": on_accent,
+        "--toolbarbutton-icon-fill-attention-text-light": on_accent,
+        "--toolbarbutton-icon-fill-attention-text-dark": on_accent,
+        "--toolbarbutton-outline-color": outline_variant,
+        "--toolbarbutton-outline-color-hover": outline,
+        "--toolbarbutton-outline-color-active": outline,
+        "--toolbarbutton-outline-color-selected": accent,
+        "--toolbarbutton-outline-color-disabled": _on_surface_layer(25),
+        # Toolbar text fields (URL bar and search bar).
+        "--toolbar-field-background-color": "var(--monet-field)",
+        "--toolbar-field-background-color-focus": "var(--monet-field-focus)",
+        "--toolbar-field-color": on_surface,
+        "--toolbar-field-color-focus": on_surface,
+        "--toolbar-field-text-color": on_surface,
+        "--toolbar-field-text-color-focus": on_surface,
+        "--toolbar-field-border-color": outline_variant,
+        # Tabs.
+        "--tab-background-color": "transparent",
+        "--tab-background-color-hover": _on_surface_layer(8),
+        "--tab-background-color-selected": "var(--monet-active-tab)",
+        "--tab-border-color": "transparent",
+        "--tab-border-color-hover": "transparent",
+        "--tab-border-color-selected": "transparent",
+        "--tab-border-color-accent": accent,
+        "--tab-border-color-selected-leading": accent,
+        "--tab-border-color-selected-trailing": accent,
+        "--tab-box-shadow-selected": "none",
+        "--tab-text-color": on_surface_variant,
+        "--tab-text-color-hover": on_surface,
+        "--tab-text-color-selected": on_surface,
+        "--tab-attention-dot-color": accent,
+        "--tab-icon-fill-loading": accent,
+        "--tab-close-button-border-color": "transparent",
+        "--tab-close-button-border-color-hover": _on_surface_layer(10),
+        "--tab-close-button-border-color-active": _on_surface_layer(14),
+        # URL bar and its results view.
+        "--urlbar-background-color": "var(--monet-field)",
+        "--urlbar-background-color-focus": "var(--monet-field-focus)",
+        "--urlbar-box-background-color": "var(--monet-field)",
+        "--urlbar-box-background-color-hover": _on_surface_layer(10),
+        "--urlbar-box-background-color-active": _on_surface_layer(14),
+        "--urlbar-box-background-color-focus": "var(--monet-field-focus)",
+        "--urlbar-box-text-color": on_surface,
+        "--urlbar-box-text-color-hover": on_surface,
+        "--urlbar-box-text-color-active": on_surface,
+        "--urlbar-box-text-color-focus": on_surface,
+        "--urlbarview-background-color-hover": _on_surface_layer(8),
+        "--urlbarview-background-color-selected": accent_container,
+        "--urlbarview-text-color-hover": on_surface,
+        "--urlbarview-text-color-selected": on_accent_container,
+        "--urlbarview-text-color-secondary": on_surface_variant,
+        "--urlbarview-text-color-action": accent,
+        "--urlbarview-separator-color": outline_variant,
+        "--urlbarview-action-button-background-color": _on_surface_layer(8),
+        "--urlbarview-action-button-background-color-hover": _on_surface_layer(12),
+        "--urlbarview-result-button-hover-background-color": _on_surface_layer(10),
+        # Panels, popups and dialogs.
+        "--panel-background-color": surface_container,
+        "--panel-text-color": on_surface,
+        "--panel-border-color": outline_variant,
+        "--panel-footer-background-color": _on_surface_layer(6),
+        "--panel-footer-text-color": on_surface,
+        "--panel-box-shadow": (
+            "0 0 var(--panel-box-shadow-margin) "
+            f"color-mix(in srgb, {scrim} 30%, transparent)"
+        ),
+        "--popup-background-color": surface_container,
+        "--popup-border-color": outline_variant,
+        "--dialog-background-color": surface_container,
+        "--dialog-border-color": outline_variant,
+        "--info-bar-border-color": outline_variant,
+        # Cards and tables.
+        "--card-background-color": surface_low,
+        "--card-border-color": outline_variant,
+        "--card-box-shadow": card_box_shadow,
+        "--card-focus-outline": f"2px solid {accent}",
+        "--card-header-background-color": surface_container,
+        "--card-header-background-color-hover": "var(--monet-surface-high)",
+        "--card-header-background-color-active": "var(--monet-surface-highest)",
+        "--card-header-text-color": on_surface,
+        "--card-header-text-color-hover": on_surface,
+        "--card-header-text-color-active": on_surface,
+        "--card-header-border-color": outline_variant,
+        "--card-header-border-color-hover": outline,
+        "--card-header-border-color-active": outline,
+        "--table-background-color": surface_low,
+        "--table-border-color": outline_variant,
+        "--table-header-background-color": surface_container,
+        "--table-header-text-color": on_surface,
+        "--table-row-background-color": surface_low,
+        "--table-row-background-color-alternate": (
+            f"color-mix(in srgb, {on_surface} 4%, {surface_low})"
+        ),
+        # Sidebar.
+        "--sidebar-background-color": surface_low,
+        "--sidebar-text-color": on_surface,
+        "--sidebar-border-color": outline_variant,
+        # Text, background, border, accent, icon, link and input tokens.
+        "--text-color": on_surface,
+        "--text-color-deemphasized": on_surface_variant,
+        "--text-color-disabled": _on_surface_layer(40),
+        "--text-color-error": error,
+        "--text-color-list-item-hover": on_surface,
+        "--text-color-accent-primary-selected": on_accent,
+        "--background-color-canvas": "var(--monet-background)",
+        "--background-color-box": surface_low,
+        "--background-color-box-info": "var(--monet-secondary-container)",
+        "--background-color-critical": error_container,
+        "--background-color-information": "var(--monet-tertiary-container)",
+        "--background-color-success": "var(--monet-success-container)",
+        "--background-color-warning": "var(--monet-warning-container)",
+        "--background-color-list-item-hover": _on_surface_layer(8),
+        "--background-color-overlay": f"color-mix(in srgb, {scrim} 50%, transparent)",
+        "--border-color": outline_variant,
+        "--border-color-deemphasized": _outline_layer(50),
+        "--border-color-error": error,
+        "--border-color-interactive": outline,
+        "--border-color-interactive-hover": on_surface_variant,
+        "--border-color-interactive-active": on_surface,
+        "--border-color-interactive-disabled": _on_surface_layer(25),
+        "--border-color-selected": accent,
+        "--color-accent-primary": accent,
+        "--color-accent-primary-hover": accent,
+        "--color-accent-primary-active": accent,
+        "--color-accent-primary-selected": accent_container,
+        "--color-accent-attention": accent,
+        "--focus-outline-color": accent,
+        "--icon-color": on_surface,
+        "--icon-color-critical": error,
+        "--icon-color-information": accent,
+        "--icon-color-success": "var(--monet-success)",
+        "--icon-color-warning": "var(--monet-warning)",
+        "--icon-color-accent-primary-desaturated": on_surface_variant,
+        "--link-color": "var(--monet-link)",
+        "--link-color-hover": "var(--monet-link)",
+        "--link-color-active": "var(--monet-link)",
+        "--link-color-visited": "var(--monet-link)",
+        "--input-background-color": "var(--monet-surface-highest)",
+        "--input-background-color-disabled": (
+            f"color-mix(in srgb, {on_surface} 12%, {surface})"
+        ),
+        "--input-border-color": outline,
+        "--input-border-color-disabled": _on_surface_layer(25),
+        "--input-text-color": on_surface,
+        "--input-text-color-disabled": _on_surface_layer(40),
+    }
+    tokens.update(_button_tokens())
+    return tokens
+
+
+def _chrome_rules() -> list[list[str]]:
+    return [
+        _rule(
+            "#navigator-toolbox",
+            {
+                "background-color": "var(--monet-surface-low)",
+                "background-image": "none",
+                "color": "var(--monet-on-surface)",
+                "border-bottom-color": "var(--monet-outline-variant)",
+            },
+        ),
+        _rule(
+            "#nav-bar, #PersonalToolbar, #TabsToolbar, "
+            ".browser-toolbar:not(.browser-titlebar)",
+            {
+                "background-color": "var(--monet-surface-low)",
+                "color": "var(--monet-on-surface)",
+            },
+        ),
+        # Only the active tab is filled; inactive tabs stay transparent.
+        _rule(
+            ".tabbrowser-tab:is([selected], [multiselected]) .tab-background",
+            {
+                "background-color": "var(--monet-active-tab)",
+                "background-image": "none",
+            },
+        ),
+        _rule(
+            ".tabbrowser-tab:not([selected]):not([multiselected]):not(:hover) "
+            ".tab-background",
+            {
+                "background-color": "transparent",
+                "background-image": "none",
+            },
+        ),
+        _rule(".tabbrowser-tab .tab-content", {"color-scheme": "light dark"}),
+        # Content area.  Private windows keep their built-in backdrop.
+        _rule(
+            ":root:not([privatebrowsingmode]) #browser, "
+            ":root:not([privatebrowsingmode]) .browserContainer, "
+            ":root:not([privatebrowsingmode]) #tabbrowser-tabpanels",
+            {"background-color": "var(--monet-surface)"},
+        ),
+        _rule(
+            "#statuspanel-label",
+            {
+                "background-color": "var(--monet-surface-container)",
+                "color": "var(--monet-on-surface)",
+                "border-color": "var(--monet-outline-variant)",
+            },
+        ),
+        # URL bar and search bar fields; the open results view shares the
+        # focused field color so the dropdown reads as one surface.
+        _rule(
+            ".urlbar-background, #searchbar, .searchbar-textbox",
+            {
+                "background-color": "var(--monet-field)",
+                "color": "var(--monet-on-surface)",
+                "border-color": "var(--monet-outline-variant)",
+            },
+        ),
+        _rule(
+            "#urlbar:focus-within .urlbar-background, "
+            "#urlbar[focused] .urlbar-background, "
+            "#urlbar[open] .urlbar-background, "
+            ".urlbarView-background",
+            {
+                "background-color": "var(--monet-field-focus)",
+                "border-color": "var(--monet-accent)",
+            },
+        ),
+        _rule(
+            "#PopupSearchAutoComplete",
+            {
+                "--panel-background-color": "var(--monet-field)",
+                "--panel-border-color": "var(--monet-outline-variant)",
+            },
+        ),
+        _rule(
+            "#PopupAutoComplete richlistitem[selected], "
+            "#PopupAutoComplete richlistitem:hover",
+            {
+                "background-color": (
+                    "color-mix(in srgb, var(--monet-accent) 15%, transparent)"
+                ),
+                "color": "var(--monet-on-surface)",
+            },
+        ),
+        # Popups redeclare panel tokens on themselves, so redeclare them on
+        # the popup elements rather than only on :root.
+        _rule(
+            "menupopup, panel",
+            {
+                "--panel-background-color": "var(--monet-surface-container)",
+                "--panel-text-color": "var(--monet-on-surface)",
+                "--panel-border-color": "var(--monet-outline-variant)",
+                "--panel-separator-color": _outline_layer(60),
+                "--panel-footer-background-color": _on_surface_layer(6),
+                "--popup-background-color": "var(--monet-surface-container)",
+                "--popup-border-color": "var(--monet-outline-variant)",
+                "color-scheme": "light dark",
+            },
+        ),
+        _rule(
+            "menupopup",
+            {
+                "background-color": "var(--monet-surface-container)",
+                "color": "var(--monet-on-surface)",
+            },
+        ),
+        _rule(
+            "menupopup::part(content), panel::part(content)",
+            {
+                "background-color": "var(--monet-surface-container)",
+                "color": "var(--monet-on-surface)",
+                "border-color": "var(--monet-outline-variant)",
+                "box-shadow": (
+                    "0 0 4px color-mix(in srgb, var(--monet-scrim) 30%, "
+                    "transparent)"
+                ),
+            },
+        ),
+        _rule(
+            "menu:not([disabled]), menuitem:not([disabled])",
+            {"color": "var(--monet-on-surface)"},
+        ),
+        # GTK-style hover rows: accent track with on-accent text.
+        _rule(
+            "menu[_moz-menuactive]:not([disabled]), "
+            "menuitem[_moz-menuactive]:not([disabled])",
+            {
+                "background-color": "var(--monet-accent)",
+                "color": "var(--monet-on-accent)",
+            },
+        ),
+        _rule(
+            "#sidebar-box, #sidebar-container, #sidebar-main, #sidebar, "
+            "#sidebar-header",
+            {
+                "background-color": "var(--monet-surface-low)",
+                "color": "var(--monet-on-surface)",
+                "border-color": "var(--monet-outline-variant)",
+                "--sidebar-background-color": "var(--monet-surface-low)",
+                "--sidebar-text-color": "var(--monet-on-surface)",
+                "--sidebar-border-color": "var(--monet-outline-variant)",
+            },
+        ),
+        _rule(
+            "#sidebar-splitter, .sidebar-splitter",
+            {"background-color": "var(--monet-outline-variant)"},
+        ),
+    ]
+
+
+def _newtab_token_map() -> dict[str, str]:
     return {
-        "--lwt-accent-color": ui["surface"],
-        "--lwt-text-color": ui["on_surface"],
-        "--toolbar-bgcolor": ui["surface_low"],
-        "--toolbar-color": ui["on_surface"],
-        "--toolbar-border-color": ui["outline_variant"],
-        "--toolbar-field-background-color": ui["surface_container"],
-        "--toolbar-field-color": ui["on_surface"],
-        "--toolbar-field-border-color": ui["outline_variant"],
-        "--toolbar-field-focus-background-color": ui["surface_container"],
-        "--toolbar-field-focus-color": ui["on_surface"],
-        "--toolbar-field-focus-border-color": ui["accent"],
-        "--tab-selected-bgcolor": ui["surface"],
-        "--tab-selected-textcolor": ui["on_surface"],
-        "--tab-selected-outline-color": ui["accent"],
-        "--lwt-tab-text": ui["on_surface"],
-        "--tab-background": ui["surface_low"],
-        "--tab-hover-background-color": ui["surface_container"],
-        "--tab-loading-fill": ui["accent"],
-        "--arrowpanel-background": ui["surface_container"],
-        "--arrowpanel-color": ui["on_surface"],
-        "--arrowpanel-border-color": ui["outline_variant"],
-        "--panel-background": ui["surface_container"],
-        "--panel-color": ui["on_surface"],
-        "--panel-border-color": ui["outline_variant"],
-        "--panel-separator-color": ui["outline_variant"],
-        "--sidebar-background-color": ui["surface_low"],
-        "--sidebar-text-color": ui["on_surface"],
-        "--sidebar-border-color": ui["outline_variant"],
-        "--urlbar-box-bgcolor": _alpha(ui["accent"], "26"),
-        "--urlbar-box-hover-bgcolor": _alpha(ui["accent"], "33"),
-        "--urlbar-box-focus-bgcolor": _alpha(ui["accent"], "40"),
-        "--urlbarView-highlight-background": ui["surface_high"],
-        "--urlbarView-highlight-color": ui["on_surface"],
-        "--urlbarView-hover-background": ui["surface_container"],
-        "--urlbarView-row-inner-selected-background": ui["surface_high"],
-        "--urlbarView-row-inner-selected-color": ui["on_surface"],
-        "--tabpanel-background-color": ui["surface_low"],
-        "--toolbarbutton-hover-background": _alpha(ui["on_surface"], "14"),
-        "--toolbarbutton-active-background": _alpha(ui["on_surface"], "24"),
-        "--chrome-content-separator-color": ui["outline_variant"],
-        "--toolbar-separator-color": ui["outline_variant"],
-        "--tabs-border-color": ui["outline_variant"],
-        "--newtab-background-color": ui["surface_low"],
-        "--newtab-text-primary-color": ui["on_surface"],
-        "--tab-border-radius": "8px",
+        "--newtab-background-color": "var(--monet-background)",
+        "--newtab-background-color-secondary": "var(--monet-surface-container)",
+        "--newtab-background-card": "var(--monet-surface-low)",
+        "--newtab-layout-panel-background": "var(--monet-surface-container)",
+        "--newtab-text-primary-color": "var(--monet-on-surface)",
+        "--newtab-text-secondary-color": "var(--monet-on-surface-variant)",
+        "--newtab-text-secondary-text": "var(--monet-on-surface-variant)",
+        "--newtab-contextual-text-primary-color": "var(--monet-on-surface)",
+        "--newtab-contextual-text-secondary-color": (
+            "var(--monet-on-surface-variant)"
+        ),
+        "--newtab-text-topic-label-color": "var(--monet-tertiary)",
+        "--newtab-icon-primary-color": "var(--monet-on-surface)",
+        "--newtab-icon-secondary-color": "var(--monet-on-surface-variant)",
+        "--newtab-wordmark-color": "var(--monet-on-surface)",
+        "--newtab-element-hover-color": _on_surface_layer(8),
+        "--newtab-element-active-color": _on_surface_layer(14),
+        "--newtab-button-active-background": _on_surface_layer(14),
+        "--newtab-element-secondary-color": "var(--monet-secondary-container)",
+        "--newtab-element-secondary-hover-color": (
+            "color-mix(in srgb, var(--monet-secondary) 25%, "
+            "var(--monet-secondary-container))"
+        ),
+        "--newtab-element-secondary-active-color": (
+            "color-mix(in srgb, var(--monet-secondary) 40%, "
+            "var(--monet-secondary-container))"
+        ),
+        "--newtab-primary-action-background": "var(--monet-accent)",
+        "--newtab-primary-action-background-dimmed": (
+            "color-mix(in srgb, var(--monet-accent) 25%, transparent)"
+        ),
+        "--newtab-primary-action-text-color": "var(--monet-on-accent)",
+        "--newtab-primary-element-text-color": "var(--monet-on-accent)",
+        "--newtab-primary-element-hover-background-color": "var(--monet-accent)",
+        "--newtab-primary-element-active-background-color": "var(--monet-accent)",
+        "--newtab-border-color": "var(--monet-outline-variant)",
+        "--newtab-card-background-color": "var(--monet-surface-low)",
+        "--newtab-card-hover-background-color": "var(--monet-surface-high)",
+        "--newtab-search-border-color": "var(--monet-outline-variant)",
+        "--newtab-search-background-color": "var(--monet-field)",
+        "--newtab-search-text-color": "var(--monet-on-surface)",
+        "--newtab-search-icon-color": "var(--monet-on-surface-variant)",
+        "--newtab-search-dropdown-color": "var(--monet-surface-low)",
+        "--newtab-search-dropdown-header-color": "var(--monet-surface-container)",
+        "--newtab-inner-box-shadow-color": (
+            "color-mix(in srgb, var(--monet-shadow) 40%, transparent)"
+        ),
     }
 
 
+def _newtab_rules() -> list[list[str]]:
+    return [
+        # Flat palette background; Firefox's gradient/wallpaper layers stay off.
+        _rule(
+            "body",
+            {
+                "background-color": "var(--monet-background)",
+                "background-image": "none",
+                "color": "var(--monet-on-surface)",
+            },
+            indent="  ",
+        ),
+        # The search handoff component declares its tokens on the element, so
+        # redeclare them on the host as well as painting it directly.
+        _rule(
+            ".search-wrapper content-search-handoff-ui",
+            {
+                "background-color": "var(--monet-field)",
+                "color": "var(--monet-on-surface)",
+                "border-color": "var(--monet-outline-variant)",
+                "--content-search-handoff-ui-background-color": "var(--monet-field)",
+                "--content-search-handoff-ui-color": "var(--monet-on-surface)",
+                "--content-search-handoff-ui-fill": (
+                    "var(--monet-on-surface-variant)"
+                ),
+                "--content-search-handoff-ui-caret-color": (
+                    "var(--monet-on-surface)"
+                ),
+                "--content-search-handoff-ui-fakefocus-border-color": (
+                    "var(--monet-accent)"
+                ),
+                "--content-search-handoff-ui-fakefocus-box-shadow-inner": (
+                    "color-mix(in srgb, var(--monet-accent) 25%, transparent)"
+                ),
+                "--content-search-handoff-ui-fakefocus-box-shadow-outer": (
+                    "transparent"
+                ),
+            },
+            indent="  ",
+        ),
+        _rule(
+            ".search-wrapper input",
+            {
+                "color": "var(--monet-on-surface)",
+                "caret-color": "var(--monet-accent)",
+            },
+            indent="  ",
+        ),
+        _rule(
+            ".search-inner-wrapper moz-urlbar",
+            {
+                "--urlbar-background-color": "var(--monet-field)",
+                "--urlbar-background-color-focus": "var(--monet-field-focus)",
+            },
+            indent="  ",
+        ),
+        _rule(
+            ".top-site-outer .tile",
+            {
+                "background-color": "var(--monet-surface-low)",
+                "border-color": "var(--monet-outline-variant)",
+            },
+            indent="  ",
+        ),
+        _rule(
+            ".context-menu",
+            {
+                "background-color": "var(--monet-surface-container)",
+                "color": "var(--monet-on-surface)",
+            },
+            indent="  ",
+        ),
+        _rule(
+            ".customize-menu",
+            {
+                "background-color": "var(--monet-surface-container)",
+                "color": "var(--monet-on-surface)",
+            },
+            indent="  ",
+        ),
+        _rule(
+            ".prefs-button button, .personalize-button",
+            {"color": "var(--monet-on-surface)"},
+            indent="  ",
+        ),
+        _rule(
+            "moz-card",
+            {
+                "background-color": "var(--monet-surface-low)",
+                "color": "var(--monet-on-surface)",
+                "border-color": "var(--monet-outline-variant)",
+                "--card-background-color": "var(--monet-surface-low)",
+                "--card-border-color": "var(--monet-outline-variant)",
+            },
+            indent="  ",
+        ),
+    ]
+
+
+def _root_decls(
+    theme: ModeTheme,
+    *,
+    dark: bool,
+    indent: str,
+    extra: dict[str, str] | None = None,
+) -> str:
+    variables = _monet_tokens(theme, dark=dark)
+    variables.update(_token_map())
+    if extra:
+        variables.update(extra)
+    variables["color-scheme"] = "dark" if dark else "light"
+    return _decls(variables, indent)
+
+
 def render_user_chrome(document: ThemeDocument) -> str:
-    light = _variables(_chrome_variables(document.light))
-    dark = _variables(_chrome_variables(document.dark), "      ")
+    light = _root_decls(document.light, dark=False, indent="  ")
+    dark = _root_decls(document.dark, dark=True, indent="    ")
     lines = [
         "/* Generated by Monet GNOME. Firefox browser chrome colors (best-effort). */",
+        "/* User-origin !important rules win over Firefox's author styles. */",
         ":root {",
         light,
         "}",
@@ -177,81 +814,23 @@ def render_user_chrome(document: ThemeDocument) -> str:
         "  }",
         "}",
         "",
-        "#navigator-toolbox {",
-        "  background-color: var(--lwt-accent-color) !important;",
-        "  color: var(--lwt-text-color) !important;",
-        "  border-color: var(--toolbar-border-color) !important;",
-        "}",
-        "#nav-bar {",
-        "  background-color: var(--toolbar-bgcolor) !important;",
-        "  color: var(--toolbar-color) !important;",
-        "  box-shadow: none !important;",
-        "}",
-        "#PersonalToolbar {",
-        "  background-color: var(--toolbar-bgcolor) !important;",
-        "  color: var(--toolbar-color) !important;",
-        "}",
-        ".tabbrowser-tab[selected] .tab-background {",
-        "  background-color: var(--tab-selected-bgcolor) !important;",
-        "}",
-        ".tabbrowser-tab:not([selected]) .tab-background {",
-        "  background-color: transparent !important;",
-        "}",
-        ".tabbrowser-tab:hover > .tab-stack > .tab-background:not([selected]) {",
-        "  background-color: var(--tab-hover-background-color) !important;",
-        "}",
-        "#urlbar-background, #searchbar {",
-        "  background-color: var(--toolbar-field-background-color) !important;",
-        "  color: var(--toolbar-field-color) !important;",
-        "  border-color: var(--toolbar-field-border-color) !important;",
-        "}",
-        "#urlbar:focus-within > #urlbar-background {",
-        "  border-color: var(--toolbar-field-focus-border-color) !important;",
-        "}",
-        "#sidebar-box, #sidebar-main, #sidebar-header {",
-        "  background-color: var(--sidebar-background-color) !important;",
-        "  color: var(--sidebar-text-color) !important;",
-        "}",
-        "menupopup, panel {",
-        "  --panel-background: var(--arrowpanel-background);",
-        "  --panel-color: var(--arrowpanel-color);",
-        "  --panel-border-color: var(--arrowpanel-border-color);",
-        "}",
     ]
-    return "\n".join(lines) + "\n"
-
-
-def _newtab_variables(theme: ModeTheme) -> dict[str, str]:
-    ui = theme.ui
-    return {
-        "--newtab-background-color": ui["background"],
-        "--newtab-background-color-secondary": ui["surface_container"],
-        "--newtab-text-primary-color": ui["on_surface"],
-        "--newtab-text-secondary-color": ui["on_surface_variant"],
-        "--newtab-primary-action-background": ui["accent"],
-        "--newtab-primary-element-text-color": ui["on_accent"],
-        "--newtab-element-hover-color": ui["surface_high"],
-        "--newtab-element-active-color": ui["surface_highest"],
-        "--newtab-element-secondary-color": ui["secondary_container"],
-        "--newtab-element-secondary-hover-color": ui["secondary"],
-        "--newtab-border-color": ui["outline_variant"],
-        "--newtab-wordmark-color": ui["on_surface"],
-        "--newtab-card-background-color": ui["surface_container"],
-        "--newtab-card-hover-background-color": ui["surface_high"],
-        "--newtab-card-border-color": ui["outline_variant"],
-        "--newtab-search-border-color": ui["outline_variant"],
-        "--newtab-search-dropdown-color": ui["surface_container"],
-        "--newtab-search-dropdown-header-color": ui["surface_low"],
-        "--newtab-search-icon-color": ui["on_surface_variant"],
-        "--newtab-search-text-color": ui["on_surface"],
-        "--newtab-search-background-color": ui["surface_container"],
-        "--newtab-inner-box-shadow-color": _alpha(ui["shadow"], "66"),
-    }
+    for rule in _chrome_rules():
+        lines.extend(rule)
+        lines.append("")
+    return "\n".join(lines).rstrip("\n") + "\n"
 
 
 def render_user_content(document: ThemeDocument) -> str:
-    light = _variables(_newtab_variables(document.light))
-    dark = _variables(_newtab_variables(document.dark), "      ")
+    light = _root_decls(
+        document.light, dark=False, indent="  ", extra=_newtab_token_map()
+    )
+    dark = _root_decls(
+        document.dark, dark=True, indent="    ", extra=_newtab_token_map()
+    )
+    dark_attr = _root_decls(
+        document.dark, dark=True, indent="  ", extra=_newtab_token_map()
+    )
     lines = [
         "/* Generated by Monet GNOME. Firefox new-tab and home page colors (best-effort). */",
         '@-moz-document url-prefix("about:newtab"), url-prefix("about:home") {',
@@ -265,21 +844,15 @@ def render_user_content(document: ThemeDocument) -> str:
         "    }",
         "  }",
         "",
-        "  body, .outer-wrapper, main {",
-        "    background-color: var(--newtab-background-color) !important;",
-        "    color: var(--newtab-text-primary-color) !important;",
+        "  :root[lwt-newtab-brighttext] {",
+        dark_attr,
         "  }",
-        "  .search-handoff-button, .search-wrapper input {",
-        "    background-color: var(--newtab-search-background-color) !important;",
-        "    color: var(--newtab-search-text-color) !important;",
-        "    border-color: var(--newtab-search-border-color) !important;",
-        "  }",
-        "  .top-site-outer .tile {",
-        "    background-color: var(--newtab-card-background-color) !important;",
-        "    border-color: var(--newtab-card-border-color) !important;",
-        "  }",
-        "}",
+        "",
     ]
+    for rule in _newtab_rules():
+        lines.extend(rule)
+        lines.append("")
+    lines.append("}")
     return "\n".join(lines) + "\n"
 
 
