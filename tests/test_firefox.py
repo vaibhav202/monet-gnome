@@ -36,36 +36,118 @@ class FirefoxTests(unittest.TestCase):
         light = self.document.light
         dark = self.document.dark
 
+        # Light and dark root token blocks keyed to the system color scheme.
         self.assertIn("@media (prefers-color-scheme: dark)", chrome)
-        self.assertIn("--lwt-accent-color:", chrome)
-        self.assertIn(f"--lwt-accent-color: {light.ui['surface']};", chrome)
+        self.assertIn(f"--monet-background: {light.ui['background']} !important;", chrome)
+        self.assertIn(f"--monet-accent: {dark.ui['accent']} !important;", chrome)
+        self.assertNotIn(
+            f"--monet-background: {dark.ui['background']} !important;",
+            chrome.split("@media")[0],
+        )
+        # Per-mode derived surfaces for active tabs and text fields.
         self.assertIn(
-            f"--tab-selected-bgcolor: {light.ui['surface']};", chrome
+            f"--monet-active-tab: {light.ui['surface_lowest']} !important;", chrome
         )
         self.assertIn(
-            f"--tab-selected-bgcolor: {dark.ui['surface']};", chrome
+            f"--monet-active-tab: {dark.ui['surface_high']} !important;", chrome
         )
-        self.assertIn(".tabbrowser-tab:not([selected]) .tab-background", chrome)
-        self.assertIn("background-color: transparent !important;", chrome)
-        self.assertIn("#navigator-toolbox", chrome)
-        self.assertNotIn(f"--lwt-accent-color: {dark.ui['surface']};", chrome.split("@media")[0])
+        self.assertIn(
+            f"--monet-field: {light.ui['surface_lowest']} !important;", chrome
+        )
+        self.assertIn(
+            f"--monet-field: {dark.ui['surface_container']} !important;", chrome
+        )
+        # Modern design tokens map onto the Monet tokens on :root.
+        self.assertIn(
+            "--panel-background-color: var(--monet-surface-container) !important;",
+            chrome,
+        )
+        self.assertIn(
+            "--toolbox-background-color: var(--monet-surface-low) !important;",
+            chrome,
+        )
+        self.assertIn(
+            "--urlbar-background-color: var(--monet-field) !important;", chrome
+        )
+        self.assertIn(
+            "--tab-background-color: transparent !important;", chrome
+        )
+        self.assertIn(
+            "--tab-background-color-selected: var(--monet-active-tab) !important;",
+            chrome,
+        )
+        self.assertIn(
+            "--button-background-color-primary: var(--monet-accent) !important;",
+            chrome,
+        )
+        # Legacy lightweight-theme tokens stay mapped for older selectors.
+        self.assertIn(
+            "--lwt-accent-color: var(--monet-surface-low) !important;", chrome
+        )
+        # Direct overrides redeclare tokens where Firefox declares them on
+        # the elements themselves, and repaint the surfaces Firefox draws.
+        self.assertIn("#navigator-toolbox {", chrome)
+        self.assertIn("menupopup, panel {", chrome)
+        self.assertIn("[_moz-menuactive]", chrome)
+        self.assertIn(".urlbarView-background", chrome)
+        self.assertIn("#statuspanel-label", chrome)
+        self.assertIn("#sidebar-box", chrome)
+        self.assertIn(
+            ".tabbrowser-tab:is([selected], [multiselected]) .tab-background",
+            chrome,
+        )
+        self.assertIn(
+            ".tabbrowser-tab:not([selected]):not([multiselected]):not(:hover) "
+            ".tab-background",
+            chrome,
+        )
 
+        # The new-tab stylesheet scopes itself to about:newtab/about:home and
+        # defines both the design tokens and the newtab tokens.
         self.assertIn(
             '@-moz-document url-prefix("about:newtab"), url-prefix("about:home")',
             content,
         )
         self.assertIn("@media (prefers-color-scheme: dark)", content)
         self.assertIn(
-            f"--newtab-background-color: {light.ui['background']};", content
-        )
-        self.assertIn(
-            f"--newtab-background-color: {dark.ui['background']};", content
-        )
-        self.assertIn(
-            f"--newtab-primary-action-background: {light.ui['accent']};",
+            "--newtab-background-color: var(--monet-background) !important;",
             content,
         )
+        self.assertIn(
+            "--newtab-primary-action-background: var(--monet-accent) !important;",
+            content,
+        )
+        # Dark tokens apply via the media query and the brighttext attribute.
+        self.assertIn(":root[lwt-newtab-brighttext] {", content)
+        self.assertEqual(
+            content.count(f"--monet-background: {dark.ui['background']} !important;"),
+            2,
+        )
+        # The search handoff component gets its tokens redeclared on the host.
+        self.assertIn(".search-wrapper content-search-handoff-ui", content)
+        self.assertIn(
+            "--content-search-handoff-ui-background-color: "
+            "var(--monet-field) !important;",
+            content,
+        )
+        self.assertIn("background-image: none !important;", content)
+        self.assertIn(".top-site-outer .tile {", content)
+        self.assertIn(".context-menu {", content)
+        self.assertIn(".customize-menu {", content)
+        self.assertIn("moz-card {", content)
         self.assertNotEqual(chrome, content)
+
+    def test_generated_declarations_carry_important(self) -> None:
+        # Every declaration must win against Firefox's author-origin rules,
+        # including author !important rules, so nothing may ship without it.
+        for css in (
+            firefox.render_user_chrome(self.document),
+            firefox.render_user_content(self.document),
+        ):
+            for line in css.splitlines():
+                stripped = line.strip()
+                if stripped.endswith(";"):
+                    self.assertIn("!important;", stripped, stripped)
 
     def test_profiles_discovers_relative_absolute_and_install_defaults(self) -> None:
         base = self._base()
