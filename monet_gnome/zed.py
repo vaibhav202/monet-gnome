@@ -176,6 +176,13 @@ def _style(theme: ModeTheme) -> dict[str, Any]:
     def c(name: str, alpha: str = "ff") -> str:
         return _color(ui[name], alpha)
 
+    # Material borders: blend the outline role toward the container surface so
+    # pane and status borders stay visible without the high-contrast outline
+    # colors that made earlier themes look harsh.  Focused borders keep the
+    # accent role so focus states remain clearly distinguishable.
+    border = _mix(ui["outline_variant"], ui["surface_container"], 0.4)
+    border_variant = _mix(ui["outline_variant"], ui["surface_container"], 0.55)
+
     background = terminal["background"]
     style: dict[str, Any] = {
         "accents": [
@@ -188,12 +195,12 @@ def _style(theme: ModeTheme) -> dict[str, Any]:
         ],
         "background": c("background"),
         "background.appearance": "opaque",
-        "border": c("outline"),
-        "border.disabled": c("outline_variant", "99"),
+        "border": _color(border),
+        "border.disabled": _color(border, "80"),
         "border.focused": c("border_focus"),
         "border.selected": c("accent"),
         "border.transparent": "#00000000",
-        "border.variant": c("outline_variant"),
+        "border.variant": _color(border_variant),
         "conflict": c("warning"),
         "conflict.background": c("warning_container"),
         "conflict.border": c("warning", "66"),
@@ -236,7 +243,7 @@ def _style(theme: ModeTheme) -> dict[str, Any]:
         "ghost_element.selected": c("surface_highest"),
         "hidden": c("on_surface_variant"),
         "hidden.background": c("surface_variant", "1a"),
-        "hidden.border": c("outline_variant"),
+        "hidden.border": _color(border_variant),
         "hint": c("secondary"),
         "hint.background": c("secondary_container", "1a"),
         "hint.border": c("secondary", "66"),
@@ -247,7 +254,7 @@ def _style(theme: ModeTheme) -> dict[str, Any]:
         "icon.placeholder": c("on_surface_variant", "cc"),
         "ignored": c("on_surface_variant"),
         "ignored.background": c("surface_variant", "1a"),
-        "ignored.border": c("outline_variant"),
+        "ignored.border": _color(border_variant),
         "info": c("link"),
         "info.background": c("accent_container", "40"),
         "info.border": c("accent", "66"),
@@ -256,7 +263,7 @@ def _style(theme: ModeTheme) -> dict[str, Any]:
         "modified.background": c("warning_container"),
         "modified.border": c("warning", "66"),
         "pane.focused_border": c("border_focus"),
-        "pane_group.border": c("outline_variant"),
+        "pane_group.border": _color(border_variant),
         "panel.background": c("surface_low"),
         "panel.focused_border": None,
         "panel.indent_guide": c("outline_variant", "66"),
@@ -270,10 +277,10 @@ def _style(theme: ModeTheme) -> dict[str, Any]:
         "renamed.background": c("accent_container", "40"),
         "renamed.border": c("accent", "66"),
         "scrollbar.thumb.background": c("outline_variant", "80"),
-        "scrollbar.thumb.border": c("outline_variant"),
-        "scrollbar.thumb.hover_background": c("outline"),
+        "scrollbar.thumb.border": _color(border_variant),
+        "scrollbar.thumb.hover_background": c("outline_variant"),
         "scrollbar.track.background": "#00000000",
-        "scrollbar.track.border": c("outline_variant", "66"),
+        "scrollbar.track.border": _color(border_variant, "66"),
         "search.match_background": c("accent", "66"),
         "search.active_match_background": c("warning", "66"),
         "status_bar.background": c("surface_container"),
@@ -299,7 +306,7 @@ def _style(theme: ModeTheme) -> dict[str, Any]:
         "toolbar.background": c("surface_container"),
         "unreachable": c("on_surface_variant", "99"),
         "unreachable.background": c("surface_variant", "1a"),
-        "unreachable.border": c("outline_variant"),
+        "unreachable.border": _color(border_variant),
         "warning": c("warning"),
         "warning.background": c("warning_container"),
         "warning.border": c("warning", "66"),
