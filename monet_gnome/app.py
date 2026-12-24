@@ -284,7 +284,7 @@ class MonetWindow(Adw.ApplicationWindow):
             (
                 "appearance",
                 "Appearance",
-                "preferences-symbolic",
+                "preferences-system-symbolic",
                 [
                     self._build_preview_card(),
                     self._build_appearance_group(),
@@ -294,13 +294,13 @@ class MonetWindow(Adw.ApplicationWindow):
             (
                 "apps",
                 "Apps",
-                "applications-symbolic",
+                "view-grid-symbolic",
                 [self._build_backends_group("apps")],
             ),
             (
                 "system",
                 "System",
-                "settings-symbolic",
+                "computer-symbolic",
                 [self._build_backends_group("system")],
             ),
             (
@@ -317,9 +317,21 @@ class MonetWindow(Adw.ApplicationWindow):
 
         switcher = Adw.ViewSwitcher()
         switcher.set_stack(self.stack)
+        switcher.set_policy(Adw.ViewSwitcherPolicy.WIDE)
         header.set_title_widget(switcher)
         toolbar.add_top_bar(header)
         toolbar.set_content(self.stack)
+
+        switcher_bar = Adw.ViewSwitcherBar()
+        switcher_bar.set_stack(self.stack)
+        switcher_bar.set_reveal(False)
+        toolbar.add_bottom_bar(switcher_bar)
+
+        condition = Adw.BreakpointCondition.parse("max-width: 550sp")
+        breakpoint = Adw.Breakpoint.new(condition)
+        breakpoint.add_setter(switcher_bar, "reveal", True)
+        breakpoint.add_setter(header, "title-widget", None)
+        self.add_breakpoint(breakpoint)
 
         self.toast_overlay = Adw.ToastOverlay()
         self.toast_overlay.set_child(toolbar)
