@@ -38,6 +38,7 @@ class Config:
     sync_accent: bool = True
     auto_apply: bool = True
     modern_gtk3: bool = True
+    material_icons: bool = False
     wallpaper: str = ""
     last_seed: str = ""
     last_mode: str = ""
@@ -68,6 +69,7 @@ class Config:
             "sync_accent",
             "auto_apply",
             "modern_gtk3",
+            "material_icons",
         ):
             setattr(self, attribute, bool(getattr(self, attribute)))
 
