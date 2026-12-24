@@ -369,11 +369,13 @@ Firefox releases), `~/.mozilla/firefox` (legacy), plus the Flatpak and Snap
 data roots. When [Pywalfox](https://github.com/frewacom/pywalfox) is set up —
 its extension installed in a profile and its native-messaging host
 registered, a one-time `pipx install pywalfox` followed by `pywalfox install`
-— Monet prefers it: it writes the current mode's palette to
-`~/.cache/wal/colors.json` in wal format (placing Monet's accent at the color
-indices Pywalfox's default templates read) and runs `pywalfox dark|light` plus
-`pywalfox update`, so Firefox is themed through the official Theme API and
-any previously applied Monet CSS is removed. Otherwise Monet generates
+— Monet prefers it: it writes both palettes to `~/.cache/wal/colors.json` in
+wal format (placing Monet's accents at the color indices Pywalfox's dark and
+light templates each read, so Pywalfox's time-based Auto mode — which follows
+its own clock window, not the system mode — also resolves correctly) and runs
+`pywalfox dark|light` plus `pywalfox update` to follow the system mode, so
+Firefox is themed through the official Theme API and any previously applied
+Monet CSS is removed. Otherwise Monet generates
 `chrome/monet-theme.css` (browser chrome and toolbar variables) and
 `chrome/monet-newtab.css` (native `about:newtab` and `about:home` variables),
 prepends a marked `@import` block to `userChrome.css` and `userContent.css`
