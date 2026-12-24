@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import apps, colors, firefox, gdm_helper, gsettings, gtk_css, paths, ptyxis, shell_extension, shell_theme, vscode, zed
+from . import apps, colors, firefox, gdm_helper, gsettings, gtk_css, material_icons, paths, ptyxis, shell_extension, shell_theme, vscode, zed
 from .config import Config
 from .palette import Palette
 from .state import State
@@ -1013,6 +1013,64 @@ class ShellBackend(Backend):
 
 
 # ---------------------------------------------------------------------------
+# Material Symbols icons (symbolic-only icon theme)
+
+
+class MaterialIconsBackend(Backend):
+    key = "material-icons"
+    title = "Material Symbols icons"
+
+    def available(self) -> tuple[bool, str]:
+        return material_icons.available()
+
+    def apply(self, context: ApplyContext) -> BackendReport:
+        if not context.config.material_icons:
+            if not material_icons.has_state(context.state):
+                return BackendReport(self.key, self.title, "skipped", "Disabled in settings")
+            detail, warnings = self.reset(context.state, dry_run=context.dry_run)
+            return BackendReport(
+                self.key,
+                self.title,
+                "skipped",
+                f"Disabled in settings · {detail}",
+                warnings,
+            )
+        available, unavailable_detail = self.available()
+        if not available:
+            return BackendReport(self.key, self.title, "unavailable", unavailable_detail)
+        if context.dry_run:
+            return BackendReport(
+                self.key, self.title, "applied", "MonetMaterialSymbols (dry run)"
+            )
+        warnings = material_icons.apply_theme(context.state)
+        context.state.save()
+        return BackendReport(
+            self.key,
+            self.title,
+            "applied",
+            "MonetMaterialSymbols · rounded symbolic icons",
+            warnings,
+        )
+
+    def reset(self, state: State, dry_run: bool = False) -> BackendReport:
+        if dry_run:
+            return BackendReport(
+                self.key,
+                self.title,
+                "applied",
+                "Would restore your previous icon theme",
+            )
+        warnings = material_icons.remove_theme(state)
+        state.save()
+        return BackendReport(
+            self.key,
+            self.title,
+            "applied",
+            "Restored previous icon theme",
+            warnings,
+        )
+
+
 # GDM login screen (system-wide stylesheet + GDM dconf via helper)
 
 GDM_SYNC_TIMEOUT = 10.0
@@ -1163,8 +1221,78 @@ def _gdm_wallpaper_suffix(path: Path) -> str | None:
     return None
 
 
+def _can_decode_image(path: Path) -> bool:
+    try:
+        import gi
+
+        gi.require_version("GdkPixbuf", "2.0")
+        from gi.repository import GdkPixbuf
+
+        pixbuf = GdkPixbuf.Pixbuf.new_from_file(str(path))
+        return pixbuf.get_width() >= 2 and pixbuf.get_height() >= 2
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _tinted_wallpaper_bytes(path: Path, accent_hex: str) -> bytes | None:
+    """Wallpaper blended 80% toward the Monet accent (PNG, max 1920px wide)."""
+    try:
+        import gi
+
+        gi.require_version("GdkPixbuf", "2.0")
+        from gi.repository import GdkPixbuf, GLib
+
+        pixbuf = GdkPixbuf.Pixbuf.new_from_file(str(path))
+        width, height = pixbuf.get_width(), pixbuf.get_height()
+        if width > 1920:
+            pixbuf = pixbuf.scale_simple(
+                1920,
+                max(1, round(height * 1920 / width)),
+                GdkPixbuf.InterpType.BILINEAR,
+            )
+            width, height = pixbuf.get_width(), pixbuf.get_height()
+        channels = pixbuf.get_n_channels()
+        if channels < 3 or width < 2 or height < 2:
+            return None
+        accent_r, accent_g, accent_b = colors.hex_to_rgb(accent_hex)
+        tables = [
+            bytes(round(0.8 * accent + 0.2 * value) for value in range(256))
+            for accent in (accent_r, accent_g, accent_b)
+        ]
+        rowstride = pixbuf.get_rowstride()
+        pixels = bytearray(pixbuf.get_pixels())
+        row_length = width * channels
+        for y in range(height):
+            base = y * rowstride
+            for channel in range(3):
+                segment = pixels[base + channel : base + row_length : channels]
+                pixels[base + channel : base + row_length : channels] = (
+                    segment.translate(tables[channel])
+                )
+        tinted = GdkPixbuf.Pixbuf.new_from_bytes(
+            GLib.Bytes.new(bytes(pixels)),
+            GdkPixbuf.Colorspace.RGB,
+            channels == 4,
+            8,
+            width,
+            height,
+            rowstride,
+        )
+        ok, data = tinted.save_to_bufferv("png", [])
+        if not ok:
+            return None
+        raw = data.get_data() if hasattr(data, "get_data") else data
+        return bytes(raw) if isinstance(raw, (bytes, bytearray)) else None
+    except Exception:  # noqa: BLE001 - tinting is best-effort
+        return None
+
+
 def _stage_gdm_apply(
-    css: str, mode: str, wallpaper_path: Path | None, request_id: str
+    css: str,
+    mode: str,
+    wallpaper_path: Path | None,
+    request_id: str,
+    accent: str | None = None,
 ) -> tuple[Path, dict[str, Any], list[str]]:
     warnings: list[str] = []
     staging = Path(tempfile.mkdtemp(prefix="monet-gnome-gdm-"))
@@ -1175,27 +1303,49 @@ def _stage_gdm_apply(
 
     wallpaper_name: str | None = None
     if wallpaper_path is not None:
-        suffix = _gdm_wallpaper_suffix(wallpaper_path)
-        if suffix is not None:
-            try:
-                info = wallpaper_path.stat()
-                if not wallpaper_path.is_file():
-                    raise OSError("not a regular file")
-                if info.st_size > gdm_helper.MAX_WALLPAPER_BYTES:
-                    raise ValueError("wallpaper is too large")
-                data = wallpaper_path.read_bytes()
-                if len(data) > gdm_helper.MAX_WALLPAPER_BYTES:
-                    raise ValueError("wallpaper is too large")
-                wallpaper_name = f"wallpaper{suffix}"
-                (staging / wallpaper_name).write_bytes(data)
-                os.chmod(staging / wallpaper_name, 0o600)
-            except (OSError, ValueError) as error:
-                warnings.append(f"GDM background was not changed: {error}")
+        tinted = _tinted_wallpaper_bytes(wallpaper_path, accent) if accent else None
+        if tinted is not None and len(tinted) <= gdm_helper.MAX_WALLPAPER_BYTES:
+            wallpaper_name = "wallpaper.png"
+            (staging / wallpaper_name).write_bytes(tinted)
+            os.chmod(staging / wallpaper_name, 0o600)
         else:
-            warnings.append(
-                "GDM background was not changed: this wallpaper format is not "
-                "supported (use PNG, JPEG, WebP or GIF)"
-            )
+            if accent and _can_decode_image(wallpaper_path):
+                warnings.append(
+                    "GDM background tint failed; using the wallpaper untinted"
+                )
+            suffix = _gdm_wallpaper_suffix(wallpaper_path)
+            if suffix is not None:
+                try:
+                    info = wallpaper_path.stat()
+                    if not wallpaper_path.is_file():
+                        raise OSError("not a regular file")
+                    if info.st_size > gdm_helper.MAX_WALLPAPER_BYTES:
+                        raise ValueError("wallpaper is too large")
+                    data = wallpaper_path.read_bytes()
+                    if len(data) > gdm_helper.MAX_WALLPAPER_BYTES:
+                        raise ValueError("wallpaper is too large")
+                    wallpaper_name = f"wallpaper{suffix}"
+                    (staging / wallpaper_name).write_bytes(data)
+                    os.chmod(staging / wallpaper_name, 0o600)
+                except (OSError, ValueError) as error:
+                    warnings.append(f"GDM background was not changed: {error}")
+            else:
+                warnings.append(
+                    "GDM background was not changed: this wallpaper format is not "
+                    "supported (use PNG, JPEG, WebP or GIF)"
+                )
+
+    interface: dict[str, str] = {}
+    for key in (
+        "font-name",
+        "monospace-font-name",
+        "document-font-name",
+        "icon-theme",
+        "cursor-theme",
+    ):
+        value = gsettings.get_string("org.gnome.desktop.interface", key, "")
+        if value:
+            interface[key] = value
 
     request = {
         "action": "apply",
@@ -1203,6 +1353,7 @@ def _stage_gdm_apply(
         "mode": mode,
         "css": css_name,
         "wallpaper": wallpaper_name,
+        "interface": interface,
     }
     (staging / gdm_helper.REQUEST_FILE).write_text(
         json.dumps(request, sort_keys=True) + "\n", encoding="utf-8"
@@ -1347,7 +1498,10 @@ class GdmBackend(Backend):
         wallpaper = _gdm_wallpaper_for(context)
         dry_suffix = " (dry run)" if context.dry_run else ""
         if context.dry_run:
-            supported = wallpaper is not None and _gdm_wallpaper_suffix(wallpaper) is not None
+            supported = wallpaper is not None and (
+                _gdm_wallpaper_suffix(wallpaper) is not None
+                or _can_decode_image(wallpaper)
+            )
             background = "login background synced" if supported else "login background unchanged"
             return BackendReport(
                 self.key,
@@ -1357,8 +1511,11 @@ class GdmBackend(Backend):
             )
 
         request_id = uuid.uuid4().hex[:12]
+        accent = (
+            ThemeDocument.from_palette(context.palette).mode(context.mode).ui["accent"]
+        )
         staging, request, warnings = _stage_gdm_apply(
-            stylesheet, context.mode, wallpaper, request_id
+            stylesheet, context.mode, wallpaper, request_id, accent=accent
         )
         try:
             if _gdm_auto_sync_ready():
@@ -1507,6 +1664,7 @@ BACKENDS: tuple[Backend, ...] = (
     QtBackend(),
     FlatpakBackend(),
     ShellBackend(),
+    MaterialIconsBackend(),
     GdmBackend(),
     AccentBackend(),
 )
