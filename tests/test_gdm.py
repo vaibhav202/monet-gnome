@@ -315,6 +315,9 @@ class GdmBackendTests(unittest.TestCase):
         self.auto_sync = mock.patch.object(backends, "_gdm_auto_sync_ready", return_value=False)
         self.auto_sync.start()
         self.addCleanup(self.auto_sync.stop)
+        self.helper_stale = mock.patch.object(backends, "_gdm_helper_stale", return_value=False)
+        self.helper_stale.start()
+        self.addCleanup(self.helper_stale.stop)
         self.pkexec = mock.patch.object(backends.shutil, "which", return_value="/usr/bin/pkexec")
         self.pkexec.start()
         self.addCleanup(self.pkexec.stop)
@@ -388,6 +391,24 @@ class GdmBackendTests(unittest.TestCase):
         self.assertFalse(seen["staging"].exists())
         saved = State()
         self.assertTrue(saved.data["gdm"]["installed"])
+
+    def test_stale_helper_bypasses_spool_and_uses_pkexec(self) -> None:
+        state = State()
+        seen: dict = {}
+
+        def fake_run(arguments, **_kwargs):
+            seen["arguments"] = list(arguments)
+            return _HelperResult(
+                stdout=json.dumps({"ok": True, "error": "", "warnings": [], "auto_sync": False})
+            )
+
+        with mock.patch.object(backends, "_gdm_auto_sync_ready", return_value=True), \
+                mock.patch.object(backends, "_gdm_helper_stale", return_value=True), \
+                mock.patch.object(backends, "run", side_effect=fake_run):
+            report = self.backend.apply(self._context(state=state))
+        self.assertEqual(report.status, "applied", report.detail)
+        self.assertIn("apply", seen["arguments"])
+        self.assertIn("--staging", seen["arguments"])
 
     def test_apply_preserves_state_on_auth_cancellation(self) -> None:
         state = State()
