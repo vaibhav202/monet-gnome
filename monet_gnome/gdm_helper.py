@@ -579,7 +579,7 @@ def sync_spool(*, root: Path = Path("/")) -> dict[str, Any]:
         _, css = _read_css(spool, request)
         wallpaper_name, wallpaper = _read_wallpaper(spool, request)
         wallpaper_uri = _install_theme(root, css, wallpaper_name, wallpaper)
-        _write_dconf(root, wallpaper_uri)
+        _write_dconf(root, wallpaper_uri, _clean_interface(request.get("interface")))
         warnings: list[str] = []
         refresh_warning = _refresh_gdm_config(root)
         if refresh_warning:
