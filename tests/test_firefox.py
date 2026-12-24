@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import shutil
 import unittest
 from unittest import mock
@@ -168,6 +169,141 @@ class FirefoxTests(unittest.TestCase):
                 stripped = line.strip()
                 if stripped.endswith(";"):
                     self.assertIn("!important;", stripped, stripped)
+
+    def _install_fake_pywalfox(self, profile) -> None:
+        ext_dir = profile / "extensions"
+        ext_dir.mkdir(parents=True, exist_ok=True)
+        (ext_dir / f"{firefox.PYWALFOX_EXTENSION_ID}.xpi").write_bytes(b"fake")
+        manifest = (
+            HOME_DIR / ".mozilla" / "native-messaging-hosts" / "pywalfox.json"
+        )
+        manifest.parent.mkdir(parents=True, exist_ok=True)
+        manifest.write_text("{}", encoding="utf-8")
+
+    def test_render_wal_colors_places_monet_roles(self) -> None:
+        for mode, theme in (
+            ("dark", self.document.dark),
+            ("light", self.document.light),
+        ):
+            payload = json.loads(firefox.render_wal_colors(theme, mode))
+            self.assertIn("wallpaper", payload)
+            self.assertEqual(payload["special"]["background"], theme.ui["background"])
+            colors = payload["colors"]
+            self.assertEqual(list(colors), [f"color{i}" for i in range(16)])
+            self.assertEqual(colors["color1"], theme.terminal["red"])
+            if mode == "dark":
+                self.assertEqual(colors["color0"], theme.ui["background"])
+                self.assertEqual(colors["color10"], theme.ui["accent"])
+                self.assertEqual(colors["color13"], theme.ui["tertiary"])
+                self.assertEqual(colors["color15"], theme.ui["on_surface"])
+            else:
+                self.assertEqual(colors["color0"], theme.ui["on_surface"])
+                self.assertEqual(colors["color3"], theme.ui["accent"])
+                self.assertEqual(colors["color5"], theme.ui["tertiary"])
+                self.assertEqual(colors["color10"], theme.ui["accent"])
+
+    def test_apply_uses_pywalfox_when_installed(self) -> None:
+        profile = self._profile()
+        self._install_fake_pywalfox(profile)
+        calls: list[list[str]] = []
+
+        def fake_run(command, **kwargs):
+            calls.append(command)
+            return mock.Mock(returncode=0)
+
+        with (
+            mock.patch.object(
+                firefox.shutil, "which", return_value="/usr/bin/pywalfox"
+            ),
+            mock.patch.object(firefox.subprocess, "run", side_effect=fake_run),
+        ):
+            detail, warnings = firefox.apply(self.document, self.state)
+
+            self.assertEqual(warnings, [])
+            self.assertIn("Pywalfox", detail)
+            self.assertIn("1 profile(s)", detail)
+            wal = firefox.wal_colors_path()
+            self.assertTrue(wal.is_file())
+            payload = json.loads(wal.read_text(encoding="utf-8"))
+            self.assertEqual(
+                payload["colors"]["color10"], self.document.dark.ui["accent"]
+            )
+            self.assertFalse(
+                (profile / "chrome" / firefox.CHROME_STYLESHEET).exists()
+            )
+            self.assertTrue(firefox.has_state(self.state))
+            actions = [command[1] for command in calls]
+            self.assertIn("dark", actions)
+            self.assertIn("update", actions)
+
+            detail, warnings = firefox.reset(self.state)
+
+            self.assertEqual(warnings, [])
+            self.assertIn("Pywalfox", detail)
+            self.assertFalse(wal.exists())
+            self.assertFalse(firefox.has_state(self.state))
+
+    def test_apply_falls_back_to_css_when_pywalfox_fails(self) -> None:
+        profile = self._profile()
+        self._install_fake_pywalfox(profile)
+        with (
+            mock.patch.object(
+                firefox.shutil, "which", return_value="/usr/bin/pywalfox"
+            ),
+            mock.patch.object(
+                firefox.subprocess, "run", return_value=mock.Mock(returncode=1)
+            ),
+        ):
+            detail, warnings = firefox.apply(self.document, self.state)
+
+        self.assertIn("Firefox CSS", detail)
+        self.assertTrue(warnings)
+        self.assertTrue((profile / "chrome" / firefox.CHROME_STYLESHEET).is_file())
+        self.assertFalse(firefox.wal_colors_path().exists())
+
+    def test_pywalfox_apply_strips_previously_applied_css(self) -> None:
+        profile = self._profile()
+        chrome = profile / "chrome"
+        chrome.mkdir(parents=True, exist_ok=True)
+        user_chrome = "/* user chrome */\n#nav-bar { color: red; }\n"
+        (chrome / "userChrome.css").write_text(user_chrome, encoding="utf-8")
+
+        with mock.patch.object(firefox.shutil, "which", return_value=None):
+            detail, _ = firefox.apply(self.document, self.state)
+        self.assertIn("Firefox CSS", detail)
+        self.assertTrue((chrome / firefox.CHROME_STYLESHEET).is_file())
+
+        self._install_fake_pywalfox(profile)
+        with (
+            mock.patch.object(
+                firefox.shutil, "which", return_value="/usr/bin/pywalfox"
+            ),
+            mock.patch.object(
+                firefox.subprocess, "run", return_value=mock.Mock(returncode=0)
+            ),
+        ):
+            detail, warnings = firefox.apply(self.document, self.state)
+
+        self.assertEqual(warnings, [])
+        self.assertIn("Pywalfox", detail)
+        self.assertFalse((chrome / firefox.CHROME_STYLESHEET).exists())
+        self.assertFalse((chrome / firefox.NEWTAB_STYLESHEET).exists())
+        self.assertEqual(
+            (chrome / "userChrome.css").read_text(encoding="utf-8"), user_chrome
+        )
+        self.assertTrue(firefox.has_state(self.state))
+
+    def test_apply_uses_css_without_pywalfox_extension(self) -> None:
+        profile = self._profile()
+        with mock.patch.object(
+            firefox.shutil, "which", return_value="/usr/bin/pywalfox"
+        ):
+            detail, warnings = firefox.apply(self.document, self.state)
+
+        self.assertEqual(warnings, [])
+        self.assertIn("Firefox CSS", detail)
+        self.assertTrue((profile / "chrome" / firefox.CHROME_STYLESHEET).is_file())
+        self.assertFalse(firefox.wal_colors_path().exists())
 
     def test_profiles_discovers_relative_absolute_and_install_defaults(self) -> None:
         base = self._base()
