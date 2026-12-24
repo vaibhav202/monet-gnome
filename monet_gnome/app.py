@@ -329,8 +329,17 @@ class MonetWindow(Adw.ApplicationWindow):
 
         condition = Adw.BreakpointCondition.parse("max-width: 550sp")
         breakpoint = Adw.Breakpoint.new(condition)
-        breakpoint.add_setter(switcher_bar, "reveal", True)
-        breakpoint.add_setter(header, "title-widget", None)
+
+        def _apply_breakpoint(_breakpoint: Adw.Breakpoint) -> None:
+            switcher_bar.set_reveal(True)
+            header.set_title_widget(None)
+
+        def _unapply_breakpoint(_breakpoint: Adw.Breakpoint) -> None:
+            switcher_bar.set_reveal(False)
+            header.set_title_widget(switcher)
+
+        breakpoint.connect("apply", _apply_breakpoint)
+        breakpoint.connect("unapply", _unapply_breakpoint)
         self.add_breakpoint(breakpoint)
 
         self.toast_overlay = Adw.ToastOverlay()
