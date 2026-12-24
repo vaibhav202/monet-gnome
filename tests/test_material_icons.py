@@ -23,7 +23,7 @@ class MaterialIconsTests(unittest.TestCase):
         self.assertIn("Name=MonetMaterialSymbols", index)
         self.assertIn("Inherits=Adwaita,hicolor", index)
         icons = sorted((source / "symbolic" / "actions").glob("*.svg"))
-        self.assertGreaterEqual(len(icons), 60)
+        self.assertGreaterEqual(len(icons), 130)
         for icon in icons:
             text = icon.read_text(encoding="utf-8")
             self.assertIn('fill="currentColor"', text, icon.name)
