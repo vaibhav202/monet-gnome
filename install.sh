@@ -17,6 +17,39 @@ WITH_MATUGEN=1
 WITH_SERVICE=1
 DO_APPLY=0
 
+# One-line installer support: when this script is piped in via
+# `curl -fsSL .../install.sh | bash` there is no checkout around it, so
+# fetch the source tarball and run the real installer from there.
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || echo .)"
+if [ ! -f "$SCRIPT_DIR/monet_gnome/__init__.py" ]; then
+    BOOT_TMP="$(mktemp -d "${TMPDIR:-/tmp}/monet-bootstrap.XXXXXX")"
+    echo "Downloading Monet GNOME…"
+    DOWNLOADED=1
+    if command -v curl >/dev/null 2>&1; then
+        if curl -fsSL --retry 2 --connect-timeout 20 -o "$BOOT_TMP/monet.tar.gz" \
+            "https://github.com/vaibhav202/monet-gnome/archive/refs/heads/main.tar.gz"; then
+            DOWNLOADED=0
+        fi
+    elif command -v wget >/dev/null 2>&1; then
+        if wget -q --timeout=30 -O "$BOOT_TMP/monet.tar.gz" \
+            "https://github.com/vaibhav202/monet-gnome/archive/refs/heads/main.tar.gz"; then
+            DOWNLOADED=0
+        fi
+    fi
+    if [ "$DOWNLOADED" -ne 0 ] || ! tar -xzf "$BOOT_TMP/monet.tar.gz" -C "$BOOT_TMP"; then
+        echo "error: could not download Monet GNOME sources." >&2
+        echo "       Clone manually instead: git clone https://github.com/vaibhav202/monet-gnome.git" >&2
+        rm -rf "$BOOT_TMP"
+        exit 1
+    fi
+    set +e
+    bash "$BOOT_TMP/monet-gnome-main/install.sh" "$@"
+    RC=$?
+    set -e
+    rm -rf "$BOOT_TMP"
+    exit "$RC"
+fi
+
 usage() {
     cat <<EOF
 Usage: ./install.sh [options]
@@ -261,7 +294,7 @@ if [ "$SERVICE_STATUS" -eq 1 ]; then
     echo "  The background service is running; it re-themes when your wallpaper or dark mode changes."
 fi
 echo "  GNOME Shell theming installs Monet's own small Shell extension; log out and back in once after the first apply."
-echo "  Optional GDM login-screen theming is a switch under Apply to in Monet (asks for admin approval once)."
+echo "  Optional GDM login-screen theming is a switch in Monet's System tab (asks for admin approval once)."
 echo "  'monet-gnome doctor' shows whether Shell, GDM and all other backends are available."
 
 case ":$PATH:" in
