@@ -144,6 +144,7 @@ class GdmHelperTests(unittest.TestCase):
         request = json.loads((spool / gdm_helper.REQUEST_FILE).read_text(encoding="utf-8"))
         request["id"] = "second"
         request["wallpaper"] = None
+        request["interface"] = {"font-name": "Cantarell 11", "icon-theme": "Papirus"}
         (spool / gdm_helper.REQUEST_FILE).write_text(json.dumps(request), encoding="utf-8")
 
         result = gdm_helper.sync_spool(root=self.root)
@@ -155,6 +156,8 @@ class GdmHelperTests(unittest.TestCase):
         # The previously copied login background is preserved when none is supplied.
         dconf = (self.root / gdm_helper.DCONF_FILE.lstrip("/")).read_text(encoding="utf-8")
         self.assertIn("wallpaper.png", dconf)
+        self.assertIn("font-name='Cantarell 11'", dconf)
+        self.assertIn("icon-theme='Papirus'", dconf)
         self.assertTrue(
             (self.root / gdm_helper.BACKGROUND_DIR.lstrip("/") / "wallpaper.png").is_file()
         )
