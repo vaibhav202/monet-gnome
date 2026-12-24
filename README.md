@@ -14,6 +14,7 @@
   <img src="https://img.shields.io/badge/GNOME-45--50-4a86cf?logo=gnome&logoColor=white" alt="GNOME 45–50">
   <img src="https://img.shields.io/badge/License-MIT-green" alt="MIT License">
   <img src="https://img.shields.io/badge/Python-3.10%2B-blue?logo=python&logoColor=white" alt="Python 3.10+">
+  <img src="https://img.shields.io/badge/AI_assisted-project-8a2be2" alt="AI-assisted project">
 </p>
 
 <p align="center">
@@ -732,6 +733,19 @@ python3 -m py_compile monet_gnome/*.py
 ---
 
 </details>
+
+---
+
+## 🤖 AI-assisted project
+
+Monet GNOME is developed with AI coding assistants under human direction: the
+maintainer sets the roadmap, reviews every change, and runs the full test
+suite before anything is shipped — but a large part of the code, tests and
+documentation is machine-generated. Expect the occasional rough edge, and do
+report anything that looks off.
+
+Contributions are welcome by hand or by agent — if you use an AI assistant to
+hack on Monet, that's fine; just make sure the result is tested.
 
 ---
 
