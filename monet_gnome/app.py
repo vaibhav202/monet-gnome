@@ -591,6 +591,18 @@ class MonetWindow(Adw.ApplicationWindow):
         self.contrast_row.set_subtitle("Tune surface separation with matugen (−1 to 1)")
         self.contrast_row.connect("notify::value", self._on_contrast_changed)
         group.add(self.contrast_row)
+
+        # Material Symbols -----------------------------------------------------
+        self.material_icons_row = Adw.SwitchRow()
+        self.material_icons_row.set_title("Material Symbols icons")
+        self.material_icons_row.set_subtitle(
+            "Google Material Symbols (rounded) for panel, button and menu "
+            "icons — app logos unchanged"
+        )
+        self.material_icons_row.connect(
+            "notify::active", self._on_material_icons_changed
+        )
+        group.add(self.material_icons_row)
         return group
 
     def _build_backends_group(self, category: str) -> Gtk.Widget:
@@ -658,6 +670,7 @@ class MonetWindow(Adw.ApplicationWindow):
         if config.engine in ENGINE_KEYS:
             self.engine_row.set_selected(ENGINE_KEYS.index(config.engine))
         self.contrast_row.set_value(float(config.contrast))
+        self.material_icons_row.set_active(bool(config.material_icons))
 
         if config.seed != "auto":
             self.seed_button.set_rgba(_rgba_from_hex(config.seed))
@@ -790,6 +803,15 @@ class MonetWindow(Adw.ApplicationWindow):
             return
         self.config.engine = engine
         self._commit_config(preview_now=True)
+
+    def _on_material_icons_changed(self, row: Adw.SwitchRow, _pspec: Any) -> None:
+        if self._updating:
+            return
+        value = bool(row.get_active())
+        if value == bool(self.config.material_icons):
+            return
+        self.config.material_icons = value
+        self._commit_config()
 
     def _on_contrast_changed(self, row: Adw.SpinRow, _pspec: Any) -> None:
         if self._updating:
