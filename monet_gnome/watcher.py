@@ -122,6 +122,11 @@ class Watcher:
             return
         self._schedule("system light/dark mode changed")
 
+    def _on_interface_changed(self, *_args: Any) -> None:
+        # Font/icon choices feed the GDM greeter profile; re-apply so the
+        # login screen keeps following the user's desktop settings.
+        self._schedule("desktop font/icon settings changed")
+
     def _on_wallpaper_uri(self, *_args: Any) -> None:
         config = load_config()
         if config.seed != "auto":
@@ -211,6 +216,14 @@ class Watcher:
 
     def start(self, *, apply_on_start: bool = True) -> int:
         self._watch_setting(INTERFACE_SCHEMA, "color-scheme", self._on_color_scheme)
+        for key in (
+            "font-name",
+            "monospace-font-name",
+            "document-font-name",
+            "icon-theme",
+            "cursor-theme",
+        ):
+            self._watch_setting(INTERFACE_SCHEMA, key, self._on_interface_changed)
         self._watch_setting(BACKGROUND_SCHEMA, "picture-uri", self._on_wallpaper_uri)
         self._watch_setting(BACKGROUND_SCHEMA, "picture-uri-dark", self._on_wallpaper_uri)
         paths.ensure_directories()
