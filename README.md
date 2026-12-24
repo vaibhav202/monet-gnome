@@ -58,6 +58,8 @@ your original look.
 - ↩️ **Fully reversible** — reset removes only Monet's changes and restores your
   original look. Your own CSS and settings are preserved throughout, and
   edits save as you go.
+- 🔣 **Material Symbols icons (optional)** — Google's rounded symbolic icons
+  for the panel, buttons and menus, with app logos untouched.
 - 🪶 **Works out of the box** — a built-in color engine needs no downloads;
   the optional [matugen](https://github.com/InioX/matugen) engine is fetched
   for you at install time.
@@ -478,7 +480,11 @@ It then runs GDM's own `generate-config` / dconf update step. Later applies
 (including automatic wallpaper or dark-mode changes) are queued through a
 user-writable spool in `/var/lib/monet-gnome-gdm/`; the systemd path unit
 picks them up and syncs the login screen without asking for a password again.
-PNG, JPEG, WebP and GIF wallpapers are copied for the login background (the
+The greeter also follows your desktop's font and icon settings (font,
+monospace/document fonts, icon and cursor themes from
+`org.gnome.desktop.interface`, synced when they change). Your wallpaper is
+copied for the login background blended 80% toward the Monet accent; PNG,
+JPEG, WebP and GIF wallpapers are copied for the login background (the
 type is detected from the file content, so GNOME's extensionless
 `~/.config/background` works too); other formats still theme the login screen
 but leave its background unchanged. If administrator authorization is
@@ -572,6 +578,7 @@ Preferences live in `~/.config/monet-gnome/config.json`:
 | `apply_gtk4` | `true` | write GTK4/libadwaita CSS |
 | `apply_gtk3` | `true` | write GTK3 CSS and pick light/dark theme variant |
 | `modern_gtk3` | `true` | add rounded/modern GTK3 tweaks |
+| `material_icons` | `false` | use Material Symbols (rounded) for symbolic icons |
 | `apply_qt` | `true` | set Qt GTK platform theme environment |
 | `apply_flatpak` | `false` | share GTK config and Qt env with Flatpak |
 | `apply_ptyxis` | `true` | write the Monet ANSI palette and select it in Ptyxis profiles |
