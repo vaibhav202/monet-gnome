@@ -171,12 +171,11 @@ monet-gnome          # opens the GUI when a display is available
 monet-gnome gui
 ```
 
-The window has a live preview at the top and four preference groups:
+The window has a top tab bar with four pages:
 
-1. **Preview** — light/dark mini windows rendered with the current palette,
-   the active-mode badge, and eight swatches with hex values. Click a swatch to
-   copy its hex to the clipboard.
-2. **Appearance**
+1. **Appearance** — live preview at the top (light/dark mini windows rendered
+   with the current palette, the active-mode badge, and eight swatches with
+   hex values; click a swatch to copy its hex), followed by:
    - **Mode**: Auto (follows GNOME's light/dark preference), Light or Dark.
      Choosing Light/Dark also sets GNOME's `color-scheme`; returning to Auto
      restores the original value.
@@ -189,13 +188,14 @@ The window has a live preview at the top and four preference groups:
    - **Palette engine**: Automatic (matugen when available, else built-in),
      matugen, or Built-in OKLCH.
    - **Extra contrast**: matugen's contrast adjustment from −1 to 1.
-3. **Apply to** — switches for GTK4/libadwaita, GTK3, modern GTK3 tweaks, Qt,
-   Flatpak, Ptyxis, Zed, VS Code, Firefox, GNOME Shell, GDM login screen,
-   GNOME accent sync and automatic re-theming. Unavailable backends are shown
-   disabled with the reason and the command needed to enable them.
-4. **Status** and **Original look** — status of every backend after the last
-   apply, plus a destructive **Reset…** button that restores your original
-   desktop after confirmation.
+2. **Apps** — switches for Qt, Flatpak, Ptyxis, Zed, VS Code and Firefox.
+3. **System** — switches for GTK4/libadwaita, GTK3 and modern GTK3 tweaks,
+   GNOME Shell, GDM login screen, GNOME accent sync and automatic
+   re-theming. Unavailable backends are shown disabled with the reason and
+   the command needed to enable them.
+4. **Status** — status of every backend after the last apply, plus the
+   **Original look** group with a destructive **Reset…** button that
+   restores your original desktop after confirmation.
 
 Preference changes are saved immediately and refresh the preview; press
 **Apply** (or `Ctrl+Enter`) to theme the desktop. `F5` or **Reload Wallpaper
