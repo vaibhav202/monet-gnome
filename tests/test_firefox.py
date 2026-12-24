@@ -181,26 +181,25 @@ class FirefoxTests(unittest.TestCase):
         manifest.write_text("{}", encoding="utf-8")
 
     def test_render_wal_colors_places_monet_roles(self) -> None:
-        for mode, theme in (
-            ("dark", self.document.dark),
-            ("light", self.document.light),
-        ):
-            payload = json.loads(firefox.render_wal_colors(theme, mode))
+        # One dual-mode file: dark-template indices carry the dark palette,
+        # light-template indices the light palette, so Pywalfox resolves
+        # correctly in Dark, Light, and its time-based Auto mode alike.
+        dark = self.document.dark
+        light = self.document.light
+        for mode, theme in (("dark", dark), ("light", light)):
+            payload = json.loads(firefox.render_wal_colors(self.document, mode))
             self.assertIn("wallpaper", payload)
             self.assertEqual(payload["special"]["background"], theme.ui["background"])
             colors = payload["colors"]
             self.assertEqual(list(colors), [f"color{i}" for i in range(16)])
-            self.assertEqual(colors["color1"], theme.terminal["red"])
-            if mode == "dark":
-                self.assertEqual(colors["color0"], theme.ui["background"])
-                self.assertEqual(colors["color10"], theme.ui["accent"])
-                self.assertEqual(colors["color13"], theme.ui["tertiary"])
-                self.assertEqual(colors["color15"], theme.ui["on_surface"])
-            else:
-                self.assertEqual(colors["color0"], theme.ui["on_surface"])
-                self.assertEqual(colors["color3"], theme.ui["accent"])
-                self.assertEqual(colors["color5"], theme.ui["tertiary"])
-                self.assertEqual(colors["color10"], theme.ui["accent"])
+            self.assertEqual(colors["color1"], dark.terminal["red"])
+            self.assertEqual(colors["color0"], dark.ui["background"])
+            self.assertEqual(colors["color10"], dark.ui["accent"])
+            self.assertEqual(colors["color13"], dark.ui["tertiary"])
+            self.assertEqual(colors["color15"], dark.ui["on_surface"])
+            self.assertEqual(colors["color3"], light.ui["accent"])
+            self.assertEqual(colors["color5"], light.ui["tertiary"])
+            self.assertEqual(colors["color7"], light.ui["surface"])
 
     def test_apply_uses_pywalfox_when_installed(self) -> None:
         profile = self._profile()
