@@ -99,7 +99,7 @@ SWITCH_CONFIG = (
         "apply_firefox",
         "firefox",
         "Firefox",
-        "Themes Firefox browser chrome, new tab and home page with user CSS",
+        "Themes Firefox via Pywalfox when installed, otherwise with generated user CSS",
     ),
     (
         "apply_shell",
@@ -126,6 +126,23 @@ SWITCH_CONFIG = (
         "Background service re-themes when the wallpaper or system dark mode changes",
     ),
 )
+
+# Which top-tab page each switch lives on in the control center.
+_SWITCH_CATEGORIES = {
+    "apply_gtk4": "system",
+    "apply_gtk3": "system",
+    "modern_gtk3": "system",
+    "apply_qt": "apps",
+    "apply_flatpak": "apps",
+    "apply_ptyxis": "apps",
+    "apply_zed": "apps",
+    "apply_vscode": "apps",
+    "apply_firefox": "apps",
+    "apply_shell": "system",
+    "apply_gdm": "system",
+    "sync_accent": "system",
+    "auto_apply": "system",
+}
 
 _MINI_DOTS = ("dot", "dot2", "dot3")
 
@@ -237,7 +254,6 @@ class MonetWindow(Adw.ApplicationWindow):
     def _build_ui(self) -> None:
         toolbar = Adw.ToolbarView()
         header = Adw.HeaderBar()
-        header.set_title_widget(Adw.WindowTitle(title="Monet", subtitle="Material You for GNOME"))
 
         self.apply_button = Gtk.Button(label="Apply")
         self.apply_button.add_css_class("suggested-action")
@@ -254,13 +270,66 @@ class MonetWindow(Adw.ApplicationWindow):
         menu_button.set_tooltip_text("Main menu")
         menu_button.set_menu_model(menu)
         header.pack_end(menu_button)
-        toolbar.add_top_bar(header)
+        # Top tab bar: page switcher centered in the header bar, per the
+        # GNOME HIG view-switcher pattern.
+        footer = Gtk.Label(
+            label="Edits are saved as you go. Press Apply (Ctrl+Enter) to theme your desktop.",
+            wrap=True,
+            justify=Gtk.Justification.CENTER,
+        )
+        footer.add_css_class("monet-preview-hint")
 
+        self.stack = Adw.ViewStack()
+        pages = (
+            (
+                "appearance",
+                "Appearance",
+                "preferences-symbolic",
+                [
+                    self._build_preview_card(),
+                    self._build_appearance_group(),
+                    footer,
+                ],
+            ),
+            (
+                "apps",
+                "Apps",
+                "applications-symbolic",
+                [self._build_backends_group("apps")],
+            ),
+            (
+                "system",
+                "System",
+                "settings-symbolic",
+                [self._build_backends_group("system")],
+            ),
+            (
+                "status",
+                "Status",
+                "dialog-information-symbolic",
+                [self._build_status_group(), self._build_reset_group()],
+            ),
+        )
+        for name, title, icon, widgets in pages:
+            page = self._build_page(widgets)
+            self.stack.add_titled(page, name, title)
+            self.stack.get_page(page).set_icon_name(icon)
+
+        switcher = Adw.ViewSwitcher()
+        switcher.set_stack(self.stack)
+        header.set_title_widget(switcher)
+        toolbar.add_top_bar(header)
+        toolbar.set_content(self.stack)
+
+        self.toast_overlay = Adw.ToastOverlay()
+        self.toast_overlay.set_child(toolbar)
+        self.set_content(self.toast_overlay)
+
+    def _build_page(self, widgets: list[Gtk.Widget]) -> Gtk.ScrolledWindow:
         scroller = Gtk.ScrolledWindow()
         scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         scroller.set_vexpand(True)
         scroller.set_hexpand(True)
-        self.scroller = scroller
 
         clamp = Adw.Clamp()
         clamp.set_maximum_size(680)
@@ -271,27 +340,12 @@ class MonetWindow(Adw.ApplicationWindow):
         clamp.set_margin_end(14)
 
         content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=24)
-        content.append(self._build_preview_card())
-        content.append(self._build_appearance_group())
-        content.append(self._build_backends_group())
-        content.append(self._build_status_group())
-        content.append(self._build_reset_group())
-
-        footer = Gtk.Label(
-            label="Edits are saved as you go. Press Apply (Ctrl+Enter) to theme your desktop.",
-            wrap=True,
-            justify=Gtk.Justification.CENTER,
-        )
-        footer.add_css_class("monet-preview-hint")
-        content.append(footer)
+        for widget in widgets:
+            content.append(widget)
 
         clamp.set_child(content)
         scroller.set_child(clamp)
-        toolbar.set_content(scroller)
-
-        self.toast_overlay = Adw.ToastOverlay()
-        self.toast_overlay.set_child(toolbar)
-        self.set_content(self.toast_overlay)
+        return scroller
 
     def _build_preview_card(self) -> Gtk.Widget:
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
@@ -518,16 +572,22 @@ class MonetWindow(Adw.ApplicationWindow):
         group.add(self.contrast_row)
         return group
 
-    def _build_backends_group(self) -> Gtk.Widget:
+    def _build_backends_group(self, category: str) -> Gtk.Widget:
         group = Adw.PreferencesGroup()
-        group.set_title("Apply to")
-        group.set_description("Choose which parts of the desktop Monet should theme")
+        if category == "apps":
+            group.set_title("Applications")
+            group.set_description("Extra apps Monet can theme")
+        else:
+            group.set_title("Desktop")
+            group.set_description("Choose which parts of the desktop Monet should theme")
 
         availability = {}
         for backend in backends.BACKENDS:
             availability[backend.key] = backend.available()
 
         for key, backend_key, title, subtitle in SWITCH_CONFIG:
+            if _SWITCH_CATEGORIES.get(key, "system") != category:
+                continue
             row = Adw.SwitchRow()
             row.set_title(title)
             available = True
