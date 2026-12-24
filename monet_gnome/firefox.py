@@ -1,8 +1,13 @@
 """Firefox theming from Monet's canonical ThemeDocument.
 
-Firefox loads user CSS from each profile's ``chrome`` directory once
+Pywalfox is the preferred backend when it is set up (extension installed in a
+profile plus its native-messaging host): Monet writes a wal-format
+``colors.json`` for the current mode and runs ``pywalfox dark|light`` and
+``pywalfox update`` so the extension re-themes through Firefox's official
+Theme API.  Without Pywalfox, Firefox loads user CSS from each profile's
+``chrome`` directory once
 ``toolkit.legacyUserProfileCustomizations.stylesheets`` is enabled in
-``user.js``.  Monet writes two generated stylesheets per profile (browser
+``user.js``; Monet writes two generated stylesheets per profile (browser
 chrome and the native new-tab/home page), prepends marked ``@import`` blocks to
 ``userChrome.css`` and ``userContent.css``, and appends a marked ``user_pref``
 block to ``user.js``.
@@ -20,12 +25,14 @@ Firefox does not expose a stable theme API, so this stays best-effort.
 from __future__ import annotations
 
 import configparser
+import json
 import shutil
+import subprocess
 from pathlib import Path
 
 from . import paths
 from .state import State
-from .theme_document import ModeTheme, ThemeDocument
+from .theme_document import TERMINAL_ANSI_TOKENS, ModeTheme, ThemeDocument
 from .util import atomic_write, read_text
 
 CHROME_STYLESHEET = "monet-theme.css"
@@ -38,6 +45,7 @@ STATE_MARKER_PREFIX = "firefox.marker:"
 PREF_LINE = (
     'user_pref("toolkit.legacyUserProfileCustomizations.stylesheets", true);'
 )
+PYWALFOX_EXTENSION_ID = "pywalfox@frewacom.org"
 
 
 def _home() -> Path:
@@ -95,7 +103,14 @@ def available() -> tuple[bool, str]:
     return False, "Firefox is not installed"
 
 
+def wal_colors_path() -> Path:
+    """The wal cache file the Pywalfox native host reads."""
+    return paths.CACHE_HOME / "wal" / "colors.json"
+
+
 def has_state(state: State) -> bool:
+    if str(wal_colors_path()) in state.data.get("files", {}):
+        return True
     if any(
         Path(key).name in (CHROME_STYLESHEET, NEWTAB_STYLESHEET)
         for key in state.data.get("files", {})
@@ -844,6 +859,171 @@ def render_user_content(document: ThemeDocument) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Pywalfox backend
+
+
+def render_wal_colors(theme: ModeTheme, mode: str) -> str:
+    """wal-format ``colors.json`` payload for the Pywalfox native host.
+
+    The host hands the extension the ``colors`` dict values in file order.
+    Pywalfox's default templates read fixed indices (dark: background =
+    color0, accent = color10, secondary accent = color13, text = color15;
+    light: text = color0, accent = color3, secondary accent = color5), so
+    Monet's accent and on-surface roles are placed at those indices on top
+    of the standard terminal-ANSI layout the remaining indices keep (which
+    also keeps the file meaningful for other wal consumers).
+    """
+    ui = theme.ui
+    terminal = theme.terminal
+    colors = {
+        f"color{index}": terminal[token].lower()
+        for index, token in enumerate(TERMINAL_ANSI_TOKENS)
+    }
+    if mode == "dark":
+        colors["color0"] = ui["background"].lower()
+        colors["color7"] = ui["on_surface"].lower()
+        colors["color10"] = ui["accent"].lower()
+        colors["color13"] = ui["tertiary"].lower()
+        colors["color15"] = ui["on_surface"].lower()
+    else:
+        colors["color0"] = ui["on_surface"].lower()
+        colors["color3"] = ui["accent"].lower()
+        colors["color5"] = ui["tertiary"].lower()
+        colors["color7"] = ui["surface"].lower()
+        colors["color10"] = ui["accent"].lower()
+        colors["color15"] = ui["on_surface"].lower()
+    payload = {
+        "wallpaper": "",
+        "alpha": "100",
+        "special": {
+            "background": ui["background"].lower(),
+            "foreground": ui["foreground"].lower(),
+            "cursor": terminal["cursor"].lower(),
+        },
+        "colors": colors,
+    }
+    return json.dumps(payload, indent=2) + "\n"
+
+
+def _manifest_paths() -> tuple[Path, ...]:
+    home = _home()
+    return (
+        home / ".mozilla" / "native-messaging-hosts" / "pywalfox.json",
+        paths.CONFIG_HOME / "mozilla" / "native-messaging-hosts" / "pywalfox.json",
+        Path("/usr/lib/mozilla/native-messaging-hosts/pywalfox.json"),
+    )
+
+
+def _extension_installed(profile: Path) -> bool:
+    ext_dir = profile / "extensions"
+    if (ext_dir / f"{PYWALFOX_EXTENSION_ID}.xpi").is_file():
+        return True
+    if (ext_dir / PYWALFOX_EXTENSION_ID).is_dir():
+        return True
+    return PYWALFOX_EXTENSION_ID in (read_text(profile / "extensions.json") or "")
+
+
+def _run(command: list[str], timeout: int = 20) -> bool:
+    try:
+        result = subprocess.run(
+            command, capture_output=True, text=True, timeout=timeout, check=False
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return result.returncode == 0
+
+
+def _pywalfox_cli(found: list[Path], *, install: bool) -> str | None:
+    """Return the pywalfox CLI path when the Pywalfox backend is usable.
+
+    Usable means the extension is installed in at least one discovered
+    profile and the native-messaging host manifest is registered.  With
+    ``install`` the host registration is created via ``pywalfox install``
+    (the documented one-time setup step) when the CLI is present.
+    """
+    cli = shutil.which("pywalfox")
+    if not cli or not any(_extension_installed(profile) for profile in found):
+        return None
+    if any(path.is_file() for path in _manifest_paths()):
+        return cli
+    if not install or not found:
+        return None
+    command = [cli, "install"]
+    home = _home()
+    known_bases = {
+        home / ".mozilla" / "firefox",
+        paths.CONFIG_HOME / "mozilla" / "firefox",
+    }
+    base = found[0].parent
+    if base not in known_bases:
+        command += ["--profile-path", str(base)]
+    if _run(command, timeout=30) and any(
+        path.is_file() for path in _manifest_paths()
+    ):
+        return cli
+    return None
+
+
+def _strip_monet_css(found: list[Path], state: State) -> None:
+    """Remove previously applied Monet CSS when switching to Pywalfox."""
+    for profile in found:
+        chrome_dir = profile / "chrome"
+        for name in (CHROME_STYLESHEET, NEWTAB_STYLESHEET):
+            path = chrome_dir / name
+            if str(path) in state.data.get("files", {}):
+                state.restore_file(path)
+            elif path.is_file():
+                path.unlink()
+        for path in (
+            chrome_dir / "userChrome.css",
+            chrome_dir / "userContent.css",
+            profile / "user.js",
+        ):
+            key = f"{STATE_MARKER_PREFIX}{path}"
+            record = state.data["original"].get(key)
+            if not isinstance(record, dict):
+                continue
+            existing = read_text(path)
+            if existing is None:
+                state.data["original"].pop(key, None)
+                continue
+            if path.name == "user.js":
+                updated, _ = _remove_block(existing, JS_START, JS_END)
+            else:
+                updated, _ = _remove_block(existing, CSS_START, CSS_END)
+            if record.get("created") and not updated.strip():
+                try:
+                    path.unlink()
+                except FileNotFoundError:
+                    pass
+            elif updated != existing:
+                atomic_write(path, updated, mode=0o644)
+            state.data["original"].pop(key, None)
+
+
+def _apply_pywalfox(
+    document: ThemeDocument,
+    state: State,
+    found: list[Path],
+    cli: str,
+    mode: str,
+    warnings: list[str],
+) -> bool:
+    path = wal_colors_path()
+    state.backup_file(path)
+    atomic_write(path, render_wal_colors(document.mode(mode), mode), mode=0o644)
+    if not _run([cli, mode]) or not _run([cli, "update"]):
+        warnings.append(
+            "Pywalfox did not accept the Monet palette; "
+            "falling back to Firefox CSS theming"
+        )
+        state.restore_file(path)
+        return False
+    _strip_monet_css(found, state)
+    return True
+
+
+# ---------------------------------------------------------------------------
 # Marker blocks
 
 
@@ -891,7 +1071,11 @@ def _upsert_appended_block(
 
 
 def apply(
-    document: ThemeDocument, state: State, *, dry_run: bool = False
+    document: ThemeDocument,
+    state: State,
+    *,
+    mode: str = "dark",
+    dry_run: bool = False,
 ) -> tuple[str, list[str]]:
     warnings: list[str] = []
     found = profiles()
@@ -901,6 +1085,15 @@ def apply(
         if dry_run:
             detail += " (dry run)"
         return detail, warnings
+
+    pywalfox_cli = _pywalfox_cli(found, install=not dry_run)
+    if pywalfox_cli:
+        if dry_run:
+            return f"Firefox via Pywalfox · {len(found)} profile(s) (dry run)", warnings
+        if _apply_pywalfox(document, state, found, pywalfox_cli, mode, warnings):
+            state.save()
+            return f"Firefox via Pywalfox · {len(found)} profile(s)", warnings
+        # Fall through to the CSS backend on failure.
 
     chrome_css = render_user_chrome(document)
     newtab_css = render_user_content(document)
@@ -962,8 +1155,10 @@ def reset(state: State, *, dry_run: bool = False) -> tuple[str, list[str]]:
         for key in state.data.get("files", {})
         if Path(key).name in (CHROME_STYLESHEET, NEWTAB_STYLESHEET)
     ]
+    wal_path = wal_colors_path()
+    wal_tracked = str(wal_path) in state.data.get("files", {})
     if dry_run:
-        if marker_keys or css_keys:
+        if marker_keys or css_keys or wal_tracked:
             return "Would restore Firefox profiles and remove the Monet CSS", []
         return "Would remove the Monet Firefox CSS", []
 
@@ -1000,8 +1195,16 @@ def reset(state: State, *, dry_run: bool = False) -> tuple[str, list[str]]:
         except OSError:
             pass
 
+    if wal_tracked:
+        state.restore_file(wal_path)
+        cli = shutil.which("pywalfox")
+        if cli:
+            _run([cli, "update"])
+
     if restored:
         return "Restored Firefox profiles and removed the Monet CSS", []
+    if wal_tracked:
+        return "Removed the Monet Pywalfox colors", []
     return "Removed the Monet Firefox CSS", []
 
 
@@ -1013,6 +1216,7 @@ __all__ = [
     "JS_START",
     "NEWTAB_STYLESHEET",
     "PREF_LINE",
+    "PYWALFOX_EXTENSION_ID",
     "STATE_MARKER_PREFIX",
     "apply",
     "available",
@@ -1021,5 +1225,7 @@ __all__ = [
     "profiles",
     "render_user_chrome",
     "render_user_content",
+    "render_wal_colors",
     "reset",
+    "wal_colors_path",
 ]
