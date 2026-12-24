@@ -1,0 +1,12 @@
+[Icon Theme]
+Name=MonetMaterialSymbols
+Comment=Google Material Symbols (rounded) for symbolic icons; app icons inherited.
+Inherits=Adwaita,hicolor
+Example=folder-symbolic
+Directories=symbolic/actions
+
+[symbolic/actions]
+Size=16
+MinSize=16
+MaxSize=512
+Type=Scalable
