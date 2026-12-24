@@ -1,7 +1,26 @@
-# Monet — Material You for GNOME
+<p align="center">
+  <img src="data/icons/hicolor/scalable/apps/io.github.monetgnome.Monet.svg" width="112" alt="Monet logo">
+</p>
 
-Monet is a native Material You ("monet") theming app for GNOME. It builds a full
-Material color palette from your wallpaper and colors **GTK4/libadwaita, GTK3,
+<h1 align="center">Monet — Material You for GNOME</h1>
+
+<p align="center">
+  <strong>Your whole desktop, recolored from your wallpaper.</strong><br>
+  One palette for your apps, the Shell, terminal, editor and browser —<br>
+  applied in one click, and fully reversible.
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/GNOME-45--50-4a86cf?logo=gnome&logoColor=white" alt="GNOME 45–50">
+  <img src="https://img.shields.io/badge/License-MIT-green" alt="MIT License">
+  <img src="https://img.shields.io/badge/Python-3.10%2B-blue?logo=python&logoColor=white" alt="Python 3.10+">
+</p>
+
+<p align="center">
+  <img src="images/control-center.png" width="640" alt="Monet control center">
+</p>
+
+Monet builds a Material You palette from your wallpaper and colors **GTK4/libadwaita, GTK3,
 Qt, Flatpak apps, Ptyxis, Zed, VS Code, Firefox, the GNOME Shell and optionally
 the GDM login screen** to match — with a clean libadwaita control center, a
 background engine that re-themes automatically, and a one-step reset back to
@@ -23,42 +42,28 @@ your original look.
 
 ---
 
-## Highlights
+## ✨ Highlights
 
-- **Live preview** — light and dark miniature app windows, 8 palette swatches
-  (click any swatch to copy its hex), mode/scheme/seed/engine details.
-- **Ten schemes** — Tonal spot (default), Vibrant, Expressive, Content,
-  Fidelity, Rainbow, Fruit salad, Monochrome, Neutral and Smart.
-- **Palette controls** — Auto/Light/Dark mode, scheme picker, custom seed color
-  or "Use wallpaper", source-color chips extracted from the wallpaper, engine
-  choice, and a matugen contrast slider (−1 to 1).
-- **Per-backend switches** — GTK4, GTK3, modern GTK3 tweaks, Qt, Flatpak,
-  Ptyxis, Zed, VS Code, Firefox, GNOME Shell, GDM login screen, GNOME accent
-  sync and automatic re-theming. All edits save immediately.
-- **Portable app theming** — Ptyxis palettes, Zed and VS Code theme files and
-  Firefox user Chrome/Content CSS are generated from the same canonical
-  light/dark Material tokens as the rest of the desktop, using each app's
-  native format and preserving existing user settings.
-- **Status panel** — shows exactly what the last Apply did for each backend.
-- **Non-destructive** — CSS is inserted as marked blocks and your own CSS and
-  existing Qt environment files are preserved. App settings are edited in
-  place (comments and trailing commas in JSONC survive), backups of replaced
-  files are kept, and only the changes Monet made are restored on reset. The
-  Shell theme is a separate user theme, so Monet's extension and your previous
-  Shell extension lists are restored on reset. Reset removes only Monet's
-  changes and restores the original GSettings.
-- **Auto re-theming** — an optional `systemd --user` service watches wallpaper
-  changes, dark-mode changes, the wallpaper file and saved preferences, then
-  re-applies with a short debounce. When GDM login-screen theming is enabled,
-  a root-owned sync helper keeps the login theme and background updated too.
-- **Long-lived apps refresh** — when the GTK CSS changes, Monet quits idle
-  resident processes (Nautilus, GNOME Software's background service) so their
-  next window loads the new colors (deferring until the last open window
-  closes if you are using them).
+- 🎨 **Wallpaper → palette** — pick a seed color or let Monet extract one from
+  your wallpaper; ten Material schemes and a contrast slider tune the result,
+  with a live light/dark preview (click any swatch to copy its hex).
+- 🖥️ **Whole desktop, one click** — GTK4/libadwaita, GTK3, Qt, Flatpak apps,
+  GNOME Shell (panel, overview, lock screen) and even the GDM login screen.
+- 🧩 **Your favorite apps** — Ptyxis terminal, Zed, VS Code and Firefox (via
+  Pywalfox when installed) get matching themes from the same palette, in each
+  app's native format.
+- 🔄 **Always in sync** — an optional background service re-themes automatically
+  when you change wallpaper or switch light/dark.
+- ↩️ **Fully reversible** — reset removes only Monet's changes and restores your
+  original look. Your own CSS and settings are preserved throughout, and
+  edits save as you go.
+- 🪶 **Works out of the box** — a built-in color engine needs no downloads;
+  the optional [matugen](https://github.com/InioX/matugen) engine is fetched
+  for you at install time.
 
 ---
 
-## Requirements
+## 📋 Requirements
 
 - Linux with GNOME and a Wayland or X11 session.
 - **Python 3.10+** with PyGObject, **GTK 4.10+** and **libadwaita 1.5+**.
@@ -103,19 +108,19 @@ Fedora / Arch: install the equivalents — `python3-gobject`, `gtk4`,
 
 ---
 
-## Installation
+## 🚀 Installation
 
-Clone the repository and install:
+One line — downloads Monet and sets everything up under your home directory,
+no root needed:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/vaibhav202/monet-gnome/main/install.sh | bash
+```
+
+Prefer to look first? Clone and install manually — same result:
 
 ```bash
 git clone https://github.com/vaibhav202/monet-gnome.git
-cd monet-gnome
-./install.sh
-```
-
-Or, from an existing checkout:
-
-```bash
 cd monet-gnome
 ./install.sh
 ```
@@ -162,7 +167,19 @@ PATH="$HOME/.local/bin:$PATH"`) or run `~/.local/bin/monet-gnome`.
 
 ---
 
-## Using the control center
+## 🖥️ Compatibility
+
+- **Tested on GNOME 48** (GTK 4.18 / libadwaita 1.7). The bundled GNOME Shell
+  extension declares support for **GNOME 45–50**.
+- **GNOME 51 and newer are not tested yet.** App theming uses stable GTK/Qt
+  APIs and should keep working, but GNOME Shell and GDM theming may need
+  updates when a new Shell release changes its stylesheet or APIs. Run
+  `monet-gnome doctor` any time to see what your system supports.
+- Needs Python 3.10+ with GTK 4.10+ and libadwaita 1.5+ (see Requirements).
+
+---
+
+## 🎛️ Using Monet
 
 Launch **Monet** from your app grid, or run:
 
@@ -207,7 +224,7 @@ settings and the Qt environment.
 
 ---
 
-## Command line
+## ⌨️ Command line
 
 ```bash
 monet-gnome apply                       # build palette + apply to enabled backends
@@ -242,6 +259,13 @@ monet-gnome daemon --once               # apply once and exit
 use `--flag` / `--no-flag` on `apply` and `key=true|false` with `set`.
 
 ---
+
+---
+
+## 🔧 For tinkerers
+
+<details>
+<summary><strong>How theming works, palette engines, settings &amp; design notes (details)</strong></summary>
 
 ## How theming works
 
@@ -707,7 +731,11 @@ python3 -m py_compile monet_gnome/*.py
 
 ---
 
-## License
+</details>
+
+---
+
+## 📄 License
 
 Monet GNOME is released under the [MIT License](LICENSE).
 
