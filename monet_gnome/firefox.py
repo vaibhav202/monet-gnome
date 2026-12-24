@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import configparser
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -942,6 +943,12 @@ def _pywalfox_cli(found: list[Path], *, install: bool) -> str | None:
     (the documented one-time setup step) when the CLI is present.
     """
     cli = shutil.which("pywalfox")
+    if not cli:
+        # pipx and pip --user put entry points here; a service PATH may
+        # not include ~/.local/bin.
+        candidate = _home() / ".local" / "bin" / "pywalfox"
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            cli = str(candidate)
     if not cli or not any(_extension_installed(profile) for profile in found):
         return None
     if any(path.is_file() for path in _manifest_paths()):
