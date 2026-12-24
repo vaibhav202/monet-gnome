@@ -101,6 +101,26 @@ class FirefoxTests(unittest.TestCase):
             ".tab-background",
             chrome,
         )
+        # Borderless buttons like Firefox's foundation defaults: solid values
+        # box every toolbar icon and button on hover/open.
+        self.assertIn("--button-border-color: transparent !important;", chrome)
+        self.assertIn(
+            "--button-border-color-hover: transparent !important;", chrome
+        )
+        self.assertIn(
+            "--toolbarbutton-outline-color: transparent !important;", chrome
+        )
+        self.assertIn(
+            "--toolbarbutton-outline-color-hover: transparent !important;",
+            chrome,
+        )
+        # The splitter stays transparent; painting it drew a solid bar.
+        self.assertNotIn("#sidebar-splitter", chrome)
+        self.assertNotIn(".sidebar-splitter", chrome)
+        # Menupopups paint only ::part(content); an element background shows
+        # square corners behind the part's rounded ones.
+        self.assertIn("menupopup::part(content), panel::part(content) {", chrome)
+        self.assertNotIn("\nmenupopup {\n", chrome)
 
         # The new-tab stylesheet scopes itself to about:newtab/about:home and
         # defines both the design tokens and the newtab tokens.
