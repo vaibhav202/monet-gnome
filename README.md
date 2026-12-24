@@ -366,7 +366,14 @@ extension files.
 **Firefox** — Firefox profiles are discovered from `profiles.ini` under the
 profile roots Firefox actually uses today: `~/.config/mozilla/firefox` (current
 Firefox releases), `~/.mozilla/firefox` (legacy), plus the Flatpak and Snap
-data roots. Monet generates
+data roots. When [Pywalfox](https://github.com/frewacom/pywalfox) is set up —
+its extension installed in a profile and its native-messaging host
+registered, a one-time `pipx install pywalfox` followed by `pywalfox install`
+— Monet prefers it: it writes the current mode's palette to
+`~/.cache/wal/colors.json` in wal format (placing Monet's accent at the color
+indices Pywalfox's default templates read) and runs `pywalfox dark|light` plus
+`pywalfox update`, so Firefox is themed through the official Theme API and
+any previously applied Monet CSS is removed. Otherwise Monet generates
 `chrome/monet-theme.css` (browser chrome and toolbar variables) and
 `chrome/monet-newtab.css` (native `about:newtab` and `about:home` variables),
 prepends a marked `@import` block to `userChrome.css` and `userContent.css`
@@ -543,7 +550,7 @@ Preferences live in `~/.config/monet-gnome/config.json`:
 | `apply_ptyxis` | `true` | write the Monet ANSI palette and select it in Ptyxis profiles |
 | `apply_zed` | `true` | generate the Zed Monet theme family and select it in settings |
 | `apply_vscode` | `true` | generate a VS Code theme extension and select it in settings |
-| `apply_firefox` | `true` | generate Firefox userChrome/new-tab CSS and enable user stylesheets |
+| `apply_firefox` | `true` | theme Firefox via Pywalfox when installed, otherwise generate userChrome/new-tab CSS |
 | `apply_shell` | `true` | generate and enable the GNOME Shell user theme |
 | `apply_gdm` | `false` | theme the GDM login screen via the privileged helper |
 | `sync_accent` | `true` | set GNOME accent to the nearest preset |
@@ -578,7 +585,8 @@ deletes the generated GNOME Shell user theme and Monet's Shell extension,
 removes the optional GDM login-screen theme and helper, restores the Monet
 Ptyxis profile palettes and removes the generated palette, restores Zed and
 VS Code settings (keeping later user edits) and removes or restores generated
-theme files, removes Firefox marked blocks/generated CSS and deletes files
+theme files, removes Firefox marked blocks/generated CSS, restores the
+previous wal `colors.json` when the Pywalfox backend was used, and deletes files
 Monet created, restores the original GNOME accent color, `gtk-theme`,
 `color-scheme`, the User Themes name and Shell extension lists, restores the
 Qt environment file and unsets/reverts the environment variables, reverts
@@ -676,9 +684,14 @@ python3 -m py_compile monet_gnome/*.py
   Apps pick up changes on next launch (or live for Zed/VS Code once their theme
   files are reloaded); if an app is open during an apply, restart it to be
   sure. VS Code's generated extension is a normal user extension and can be
-  seen in the Extensions view. Firefox's internal chrome/new-tab CSS variable
-  names are best-effort and may need updates when Firefox changes its UI; the
-  new-tab/home styling only colors the built-in page, not web content.
+  seen in the Extensions view. With the Pywalfox backend, Firefox themes
+  through Pywalfox's extension (install its companion host once with
+  `pywalfox install`); reset restores your previous wal colors but cannot
+  un-apply the theme inside Firefox — disable it from the Pywalfox toolbar
+  button if needed. With the CSS backend, Firefox's internal chrome/new-tab
+  CSS variable names are best-effort and may need updates when Firefox changes
+  its UI; the new-tab/home styling only colors the built-in page, not web
+  content.
 - **GDM login-screen theming** requires a one-time administrator authorization
   to install its root helper and systemd sync units. It is implemented as a
   root-owned GNOME Shell extension in GDM session mode plus a GDM dconf
