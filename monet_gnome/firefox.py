@@ -863,43 +863,41 @@ def render_user_content(document: ThemeDocument) -> str:
 # Pywalfox backend
 
 
-def render_wal_colors(theme: ModeTheme, mode: str) -> str:
+def render_wal_colors(document: ThemeDocument, mode: str = "dark") -> str:
     """wal-format ``colors.json`` payload for the Pywalfox native host.
 
-    The host hands the extension the ``colors`` dict values in file order.
-    Pywalfox's default templates read fixed indices (dark: background =
-    color0, accent = color10, secondary accent = color13, text = color15;
-    light: text = color0, accent = color3, secondary accent = color5), so
-    Monet's accent and on-surface roles are placed at those indices on top
-    of the standard terminal-ANSI layout the remaining indices keep (which
-    also keeps the file meaningful for other wal consumers).
+    The host hands the extension the ``colors`` dict values in file order,
+    and the extension's dark/light templates read disjoint index sets from
+    the same list (dark: background = color0, accent = color10, secondary
+    accent = color13, text = color15; light: text = color0, accent =
+    color3, secondary accent = color5, background derived from color7).
+    Both palettes are therefore written into one file — color0 is the dark
+    background, which doubles as dark text for the light template — so the
+    theme resolves correctly whichever template the extension applies,
+    including its time-based Auto mode. Remaining indices keep the dark
+    terminal-ANSI layout. ``special`` follows the current system mode.
     """
-    ui = theme.ui
-    terminal = theme.terminal
+    light, dark = document.light, document.dark
+    lui, dui = light.ui, dark.ui
     colors = {
-        f"color{index}": terminal[token].lower()
+        f"color{index}": dark.terminal[token].lower()
         for index, token in enumerate(TERMINAL_ANSI_TOKENS)
     }
-    if mode == "dark":
-        colors["color0"] = ui["background"].lower()
-        colors["color7"] = ui["on_surface"].lower()
-        colors["color10"] = ui["accent"].lower()
-        colors["color13"] = ui["tertiary"].lower()
-        colors["color15"] = ui["on_surface"].lower()
-    else:
-        colors["color0"] = ui["on_surface"].lower()
-        colors["color3"] = ui["accent"].lower()
-        colors["color5"] = ui["tertiary"].lower()
-        colors["color7"] = ui["surface"].lower()
-        colors["color10"] = ui["accent"].lower()
-        colors["color15"] = ui["on_surface"].lower()
+    colors["color0"] = dui["background"].lower()
+    colors["color3"] = lui["accent"].lower()
+    colors["color5"] = lui["tertiary"].lower()
+    colors["color7"] = lui["surface"].lower()
+    colors["color10"] = dui["accent"].lower()
+    colors["color13"] = dui["tertiary"].lower()
+    colors["color15"] = dui["on_surface"].lower()
+    current = document.mode(mode)
     payload = {
         "wallpaper": "",
         "alpha": "100",
         "special": {
-            "background": ui["background"].lower(),
-            "foreground": ui["foreground"].lower(),
-            "cursor": terminal["cursor"].lower(),
+            "background": current.ui["background"].lower(),
+            "foreground": current.ui["foreground"].lower(),
+            "cursor": current.terminal["cursor"].lower(),
         },
         "colors": colors,
     }
@@ -1018,7 +1016,7 @@ def _apply_pywalfox(
 ) -> bool:
     path = wal_colors_path()
     state.backup_file(path)
-    atomic_write(path, render_wal_colors(document.mode(mode), mode), mode=0o644)
+    atomic_write(path, render_wal_colors(document, mode), mode=0o644)
     if not _run([cli, mode]) or not _run([cli, "update"]):
         warnings.append(
             "Pywalfox did not accept the Monet palette; "
