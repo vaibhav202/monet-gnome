@@ -139,6 +139,7 @@ class _E2EBase(unittest.TestCase):
             "qt": "applied" if config.apply_qt else "skipped",
             "flatpak": "applied" if config.apply_flatpak else "skipped",
             "shell": "applied" if config.apply_shell else "skipped",
+            "material-icons": "applied" if config.material_icons else "skipped",
             "gdm": "applied" if config.apply_gdm else "skipped",
             "accent": "applied" if config.sync_accent else "skipped",
         }
@@ -880,12 +881,13 @@ class OptionsE2ETests(_E2EBase):
                     "qt": "applied",
                     "flatpak": "applied",
                     "shell": "applied",
+                    "material-icons": "skipped",
                     "gdm": "skipped",
                     "accent": "applied",
                 },
             )
             for report in result.reports:
-                if report.key == "gdm":
+                if report.key in ("gdm", "material-icons"):
                     self.assertEqual(report.status, "skipped")
                     continue
                 self.assertEqual(report.status, "applied")
