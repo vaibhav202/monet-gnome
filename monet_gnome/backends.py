@@ -1419,8 +1419,23 @@ def _wait_for_gdm_status(
         time.sleep(0.1)
 
 
+def _gdm_helper_stale() -> bool:
+    """True when the installed root helper predates this Monet version.
+
+    The spool path runs the installed helper verbatim, so a stale helper
+    would silently ignore newer request fields; route through pkexec
+    once instead, which reinstalls the current helper.
+    """
+    try:
+        installed = Path(gdm_helper.HELPER_PATH).read_bytes()
+        current = Path(gdm_helper.__file__).read_bytes()
+    except OSError:
+        return True
+    return installed != current
+
+
 def _remove_gdm_theme() -> dict[str, Any]:
-    if _gdm_auto_sync_ready():
+    if _gdm_auto_sync_ready() and not _gdm_helper_stale():
         request_id = uuid.uuid4().hex[:12]
         try:
             _write_spool_remove(request_id)
@@ -1518,7 +1533,7 @@ class GdmBackend(Backend):
             stylesheet, context.mode, wallpaper, request_id, accent=accent
         )
         try:
-            if _gdm_auto_sync_ready():
+            if _gdm_auto_sync_ready() and not _gdm_helper_stale():
                 try:
                     _write_spool_apply(staging, request)
                 except OSError as error:
