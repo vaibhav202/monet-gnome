@@ -412,7 +412,7 @@ class FirefoxBackend(Backend):
             return BackendReport(self.key, self.title, "unavailable", unavailable_detail)
         document = ThemeDocument.from_palette(context.palette)
         detail, warnings = firefox.apply(
-            document, context.state, dry_run=context.dry_run
+            document, context.state, mode=context.mode, dry_run=context.dry_run
         )
         return BackendReport(self.key, self.title, "applied", detail, warnings)
 
