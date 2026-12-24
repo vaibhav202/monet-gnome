@@ -162,8 +162,6 @@ def _button_tokens() -> dict[str, str]:
     on_surface = "var(--monet-on-surface)"
     on_accent = "var(--monet-on-accent)"
     on_error = "var(--monet-on-error)"
-    outline = "var(--monet-outline)"
-    outline_variant = "var(--monet-outline-variant)"
     disabled_bg = f"color-mix(in srgb, {on_surface} 10%, {surface})"
     disabled_text = f"color-mix(in srgb, {on_surface} 40%, transparent)"
 
@@ -229,14 +227,10 @@ def _button_tokens() -> dict[str, str]:
         "-muted": on_surface,
         "-toolbar": on_surface,
     }
+    # Firefox's foundation button borders are transparent in every state;
+    # a solid border here boxes every button on screen.
     border = {
-        "": {
-            "": outline_variant,
-            "-hover": outline,
-            "-active": outline,
-            "-selected": accent,
-            "-disabled": _on_surface_layer(25),
-        },
+        "": {state: "transparent" for state in states},
         "-primary": {state: "transparent" for state in states},
         "-destructive": {state: "transparent" for state in states},
         "-ghost": {state: "transparent" for state in states},
@@ -331,11 +325,13 @@ def _token_map() -> dict[str, str]:
         "--toolbarbutton-icon-fill-attention-text": on_accent,
         "--toolbarbutton-icon-fill-attention-text-light": on_accent,
         "--toolbarbutton-icon-fill-attention-text-dark": on_accent,
-        "--toolbarbutton-outline-color": outline_variant,
-        "--toolbarbutton-outline-color-hover": outline,
-        "--toolbarbutton-outline-color-active": outline,
-        "--toolbarbutton-outline-color-selected": accent,
-        "--toolbarbutton-outline-color-disabled": _on_surface_layer(25),
+        # Foundation defaults are transparent; solid values outline the icon
+        # stack on hover/active/open, boxing every toolbar button.
+        "--toolbarbutton-outline-color": "transparent",
+        "--toolbarbutton-outline-color-hover": "transparent",
+        "--toolbarbutton-outline-color-active": "transparent",
+        "--toolbarbutton-outline-color-selected": "transparent",
+        "--toolbarbutton-outline-color-disabled": "transparent",
         # Toolbar text fields (URL bar and search bar).
         "--toolbar-field-background-color": "var(--monet-field)",
         "--toolbar-field-background-color-focus": "var(--monet-field-focus)",
@@ -581,13 +577,8 @@ def _chrome_rules() -> list[list[str]]:
                 "color-scheme": "light dark",
             },
         ),
-        _rule(
-            "menupopup",
-            {
-                "background-color": "var(--monet-surface-container)",
-                "color": "var(--monet-on-surface)",
-            },
-        ),
+        # Paint only ::part(content): a background on the menupopup element
+        # itself shows through square behind the part's rounded corners.
         _rule(
             "menupopup::part(content), panel::part(content)",
             {
@@ -624,10 +615,6 @@ def _chrome_rules() -> list[list[str]]:
                 "--sidebar-text-color": "var(--monet-on-surface)",
                 "--sidebar-border-color": "var(--monet-outline-variant)",
             },
-        ),
-        _rule(
-            "#sidebar-splitter, .sidebar-splitter",
-            {"background-color": "var(--monet-outline-variant)"},
         ),
     ]
 
