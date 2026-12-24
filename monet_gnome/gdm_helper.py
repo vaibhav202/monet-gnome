@@ -199,6 +199,38 @@ def _clean_name(value: Any, *, what: str) -> str:
     return value
 
 
+INTERFACE_KEYS = (
+    "font-name",
+    "monospace-font-name",
+    "document-font-name",
+    "icon-theme",
+    "cursor-theme",
+)
+
+
+def _clean_interface_value(value: Any) -> str | None:
+    """Validate a user font/icon setting destined for the GDM dconf file."""
+    if not isinstance(value, str):
+        return None
+    cleaned = value.strip()
+    if not cleaned or len(cleaned) > 160:
+        return None
+    if "'" in cleaned or any(ord(char) < 32 for char in cleaned):
+        return None
+    return cleaned
+
+
+def _clean_interface(raw: Any) -> dict[str, str]:
+    if not isinstance(raw, dict):
+        return {}
+    cleaned: dict[str, str] = {}
+    for key in INTERFACE_KEYS:
+        value = _clean_interface_value(raw.get(key))
+        if value is not None:
+            cleaned[key] = value
+    return cleaned
+
+
 def _load_request(directory: Path) -> dict[str, Any]:
     raw = _read_regular(directory / REQUEST_FILE, 64 * 1024)
     try:
@@ -241,7 +273,9 @@ def _read_wallpaper(
 # GDM / GNOME Shell assets
 
 
-def dconf_text(wallpaper_uri: str | None) -> str:
+def dconf_text(
+    wallpaper_uri: str | None, interface: dict[str, str] | None = None
+) -> str:
     lines = [
         f"# {DCONF_MARKER}; do not edit.",
         "",
@@ -249,6 +283,10 @@ def dconf_text(wallpaper_uri: str | None) -> str:
         f"enabled-extensions=['{EXTENSION_UUID}']",
         "",
     ]
+    if interface:
+        lines.append("[org/gnome/desktop/interface]")
+        lines.extend(f"{key}='{value}'" for key, value in interface.items())
+        lines.append("")
     if wallpaper_uri:
         lines.extend(
             [
@@ -329,11 +367,15 @@ def _install_theme(
     return wallpaper_uri
 
 
-def _write_dconf(root: Path, wallpaper_uri: str | None) -> None:
+def _write_dconf(
+    root: Path,
+    wallpaper_uri: str | None,
+    interface: dict[str, str] | None = None,
+) -> None:
     dconf_dir = _p(root, DCONF_DIR)
     if not dconf_dir.is_dir():
         raise RuntimeError(f"GDM dconf directory not found: {DCONF_DIR}")
-    _atomic_write(_p(root, DCONF_FILE), dconf_text(wallpaper_uri), 0o644)
+    _atomic_write(_p(root, DCONF_FILE), dconf_text(wallpaper_uri, interface), 0o644)
 
 
 def _refresh_gdm_config(root: Path) -> str:
@@ -480,7 +522,7 @@ def apply_from(
     wallpaper_name, wallpaper = _read_wallpaper(staging, request)
 
     wallpaper_uri = _install_theme(root, css, wallpaper_name, wallpaper)
-    _write_dconf(root, wallpaper_uri)
+    _write_dconf(root, wallpaper_uri, _clean_interface(request.get("interface")))
     warnings: list[str] = []
     refresh_warning = _refresh_gdm_config(root)
     if refresh_warning:
