@@ -123,7 +123,13 @@ class _E2EBase(unittest.TestCase):
         self.assertIsNotNone(palette)
         self.assertTrue(result.ok, [(r.key, r.status, r.detail) for r in result.reports])
         self.assertEqual(result.mode, mode)
-        self.assertEqual(palette.scheme, config.scheme)
+        if config.scheme == "smart":
+            # Smart resolves to a concrete scheme carried by the palette.
+            self.assertIn(
+                palette.scheme, {"vibrant", "tonal-spot", "content", "neutral"}
+            )
+        else:
+            self.assertEqual(palette.scheme, config.scheme)
         if expected_engine is not None:
             self.assertEqual(palette.engine, expected_engine)
         roles = palette.roles(mode)
@@ -139,7 +145,7 @@ class _E2EBase(unittest.TestCase):
             "qt": "applied" if config.apply_qt else "skipped",
             "flatpak": "applied" if config.apply_flatpak else "skipped",
             "shell": "applied" if config.apply_shell else "skipped",
-            "material-icons": "applied" if config.material_icons else "skipped",
+            "accent-folders": "applied" if config.accent_folders else "skipped",
             "gdm": "applied" if config.apply_gdm else "skipped",
             "accent": "applied" if config.sync_accent else "skipped",
         }
@@ -820,7 +826,7 @@ class OptionsE2ETests(_E2EBase):
                         )
                         self.assertEqual(
                             gsettings.get_string(backends.GTK_SCHEMA, "gtk-theme"),
-                            "Adwaita-dark",
+                            backends.choose_gtk3_theme("Adwaita", "dark"),
                         )
                     if toggle == "apply_ptyxis":
                         self.assertTrue(ptyxis.palette_path().is_file())
@@ -881,13 +887,13 @@ class OptionsE2ETests(_E2EBase):
                     "qt": "applied",
                     "flatpak": "applied",
                     "shell": "applied",
-                    "material-icons": "skipped",
+                    "accent-folders": "applied",
                     "gdm": "skipped",
                     "accent": "applied",
                 },
             )
             for report in result.reports:
-                if report.key in ("gdm", "material-icons"):
+                if report.key == "gdm":
                     self.assertEqual(report.status, "skipped")
                     continue
                 self.assertEqual(report.status, "applied")
