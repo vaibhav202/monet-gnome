@@ -8,7 +8,7 @@ a small OKLCH generator so the app still works when matugen is unavailable.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-import math
+
 from typing import Any, Iterable
 
 from . import colors
@@ -329,7 +329,12 @@ def _tones(hue: float, chroma: float) -> dict[int, str]:
 
 
 def _scheme_params(scheme: str, seed_hue: float, seed_chroma: float) -> dict[str, tuple[float, float]]:
-    """Return (hue, chroma) for primary, secondary, tertiary and neutrals."""
+    """Return (hue, chroma) for primary, secondary, tertiary and neutrals.
+
+    Constants calibrated against reference Material You outputs (black-box
+    ΔE2000 comparison, Dec 2026) so the built-in engine tracks the
+    canonical schemes without the external binary.
+    """
     hue = colors.wrap_hue(seed_hue)
     base = max(seed_chroma, 0.0)
 
@@ -346,47 +351,47 @@ def _scheme_params(scheme: str, seed_hue: float, seed_chroma: float) -> dict[str
         neutral = (hue, 0.003)
         neutral_variant = (hue, 0.006)
     elif scheme == "rainbow":
-        primary = (hue, 0.13)
-        secondary = (hue + 120.0, 0.08)
-        tertiary = (hue + 240.0, 0.10)
-        neutral = (hue, 0.006)
-        neutral_variant = (hue, 0.012)
+        primary = (hue, 0.09)
+        secondary = (hue, 0.045)
+        tertiary = (hue + 60.0, 0.07)
+        neutral = (hue, 0.004)
+        neutral_variant = (hue, 0.004)
     elif scheme == "fruit-salad":
-        primary = (hue, 0.15)
-        secondary = (hue + 75.0, 0.10)
-        tertiary = (hue + 150.0, 0.12)
-        neutral = (hue, 0.007)
-        neutral_variant = (hue, 0.014)
+        primary = (hue - 50.0, 0.115)
+        secondary = (hue - 50.0, 0.095)
+        tertiary = (hue, 0.095)
+        neutral = (hue, 0.02)
+        neutral_variant = (hue, 0.034)
     elif scheme == "expressive":
-        primary = (hue + 20.0, 0.16)
-        secondary = (hue + 70.0, 0.06)
-        tertiary = (hue + 130.0, 0.11)
-        neutral = (hue, 0.008)
-        neutral_variant = (hue, 0.014)
+        primary = (hue - 120.0, 0.095)
+        secondary = (hue + 60.0, 0.07)
+        tertiary = (hue + 45.0, 0.09)
+        neutral = (hue, 0.016)
+        neutral_variant = (hue, 0.03)
     elif scheme == "vibrant":
-        primary = (hue, min(max(base * 1.35, 0.12), 0.20))
-        secondary = (hue, min(max(base * 0.60, 0.04), 0.09))
-        tertiary = (hue + 60.0, min(max(base * 0.90, 0.06), 0.14))
-        neutral = (hue, 0.006)
-        neutral_variant = (hue, 0.012)
+        primary = (hue, min(max(base * 0.90, 0.02), 0.14))
+        secondary = (hue + 20.0, 0.065)
+        tertiary = (hue + 30.0, 0.09)
+        neutral = (hue, 0.02)
+        neutral_variant = (hue, 0.028)
     elif scheme == "content":
-        primary = (hue, min(max(base, 0.06), 0.20))
-        secondary = (hue, min(max(base * 0.90, 0.05), 0.16))
-        tertiary = (hue + 30.0, min(max(base * 0.80, 0.04), 0.14))
-        neutral = (hue, 0.006)
-        neutral_variant = (hue, 0.012)
+        primary = (hue, min(max(base * 1.10, 0.02), 0.18))
+        secondary = (hue, 0.09)
+        tertiary = (hue + 45.0, min(max(base, 0.07), 0.18))
+        neutral = (hue, 0.02)
+        neutral_variant = (hue, 0.024)
     elif scheme == "fidelity":
-        primary = (hue, min(max(base, 0.06), 0.18))
-        secondary = (hue, 0.03)
-        tertiary = (hue + 30.0, 0.06)
-        neutral = (hue, 0.005)
-        neutral_variant = (hue, 0.010)
+        primary = (hue, min(max(base * 1.10, 0.02), 0.18))
+        secondary = (hue, 0.09)
+        tertiary = (hue + 180.0, min(max(base, 0.06), 0.18))
+        neutral = (hue, 0.02)
+        neutral_variant = (hue, 0.024)
     else:  # tonal-spot and smart
-        primary = (hue, min(max(base * 1.10, 0.08), 0.16))
-        secondary = (hue, min(max(base * 0.40, 0.025), 0.06))
-        tertiary = (hue + 60.0, min(max(base * 0.75, 0.04), 0.10))
-        neutral = (hue, 0.006)
-        neutral_variant = (hue, 0.012)
+        primary = (hue, 0.09)
+        secondary = (hue, 0.045)
+        tertiary = (hue + 60.0, 0.07)
+        neutral = (hue, 0.013)
+        neutral_variant = (hue, 0.021)
 
     return {
         "primary": primary,
@@ -395,6 +400,28 @@ def _scheme_params(scheme: str, seed_hue: float, seed_chroma: float) -> dict[str
         "neutral": neutral,
         "neutral_variant": neutral_variant,
     }
+
+
+def resolve_smart_scheme(seed_hex: str) -> str:
+    """Pick the concrete scheme the Smart scheme resolves to for a seed.
+
+    Smart adapts to the wallpaper: highly saturated seeds go Vibrant,
+    clean mid-chroma seeds keep the balanced Tonal Spot, muted seeds go
+    Content (faithful, low-key), and near-gray seeds go Neutral.  The
+    resolved name is what palettes carry, so previews/status can show
+    which scheme is actually in use.
+    """
+    try:
+        _lightness, chroma, _hue = colors.hex_to_oklch(seed_hex)
+    except (ValueError, IndexError):
+        return "tonal-spot"
+    if chroma >= 0.15:
+        return "vibrant"
+    if chroma >= 0.07:
+        return "tonal-spot"
+    if chroma >= 0.03:
+        return "content"
+    return "neutral"
 
 
 def _roles_from_tonal(tonal: dict[str, dict[int, str]], dark: bool) -> dict[str, str]:
@@ -458,12 +485,12 @@ def _roles_from_tonal(tonal: dict[str, dict[int, str]], dark: bool) -> dict[str,
             "inverse_surface": neutral[20],
             "inverse_on_surface": neutral[95],
             "inverse_primary": primary[80],
-            "success": success[40],
-            "on_success": success[100],
-            "success_container": success[90],
+            "success": success[70],
+            "on_success": success[10],
+            "success_container": success[94],
             "on_success_container": success[10],
-            "warning": warning[40],
-            "on_warning": warning[100],
+            "warning": warning[70],
+            "on_warning": warning[10],
             "warning_container": warning[90],
             "on_warning_container": warning[10],
         }
@@ -494,7 +521,7 @@ def _roles_from_tonal(tonal: dict[str, dict[int, str]], dark: bool) -> dict[str,
             "on_tertiary_fixed": tertiary[10],
             "on_tertiary_fixed_variant": tertiary[30],
             "error": error[80],
-            "on_error": error[20],
+            "on_error": error[22],
             "error_container": error[30],
             "on_error_container": error[90],
             "background": neutral[6],
@@ -519,11 +546,11 @@ def _roles_from_tonal(tonal: dict[str, dict[int, str]], dark: bool) -> dict[str,
             "inverse_on_surface": neutral[20],
             "inverse_primary": primary[40],
             "success": success[80],
-            "on_success": success[20],
+            "on_success": success[10],
             "success_container": success[30],
-            "on_success_container": success[90],
+            "on_success_container": success[94],
             "warning": warning[80],
-            "on_warning": warning[20],
+            "on_warning": warning[10],
             "warning_container": warning[30],
             "on_warning_container": warning[90],
         }
@@ -531,11 +558,81 @@ def _roles_from_tonal(tonal: dict[str, dict[int, str]], dark: bool) -> dict[str,
     return roles
 
 
+# Lightness shift per unit of user contrast, per role/mode.  Fitted from
+# reference Material You outputs (black-box ΔL measurements at contrast
+# -1/-0.5/0.5/1, Dec 2026); success/warning/surface stay fixed, matching
+# the reference behavior.
+_CONTRAST_COEFFS: dict[str, dict[str, float]] = {
+    "light": {
+        "primary": -0.1399, "on_primary": 0.018, "primary_container": -0.2382,
+        "secondary": -0.1401, "tertiary": -0.1399, "surface": 0.0,
+        "surface_container": -0.017, "surface_container_highest": -0.0431,
+        "on_surface": -0.2427, "outline": -0.2257, "error": -0.1458,
+        "success": 0.0,
+    },
+    "dark": {
+        "primary": 0.1535, "on_primary": -0.0835, "primary_container": 0.2575,
+        "secondary": 0.1534, "tertiary": 0.1544, "surface": 0.0,
+        "surface_container": 0.0338, "surface_container_highest": 0.0345,
+        "on_surface": 0.1861, "outline": 0.2217, "error": 0.1419,
+        "success": 0.0,
+    },
+}
+
+
+def _contrast_coeff(role: str, mode: str) -> float:
+    table = _CONTRAST_COEFFS[mode]
+    if role in table:
+        return table[role]
+    if role.startswith("on_") and role.endswith("_container"):
+        return 0.0
+    if role.startswith(("success", "warning")):
+        return 0.0
+    if role.endswith("_container"):
+        return table["primary_container"]
+    if role.startswith("on_"):
+        return table["on_primary"]
+    if role.startswith("error"):
+        return table["error"]
+    if role.startswith(("primary", "secondary", "tertiary")):
+        return table["primary"]
+    if role == "surface_container_low":
+        return table["surface_container"] * 0.5
+    if role == "surface_container_high":
+        return table["surface_container_highest"]
+    if role == "surface_variant":
+        return table["outline"] * 0.5
+    if role == "on_surface_variant":
+        return table["on_surface"] * 0.6
+    return 0.0
+
+
+def _apply_contrast(roles: dict[str, str], mode: str, contrast: float) -> dict[str, str]:
+    if not contrast:
+        return roles
+    adjusted: dict[str, str] = {}
+    for role, value in roles.items():
+        coeff = _contrast_coeff(role, mode)
+        if not coeff:
+            adjusted[role] = value
+            continue
+        try:
+            lightness, chroma, hue = colors.hex_to_oklch(value)
+        except (ValueError, IndexError):
+            adjusted[role] = value
+            continue
+        adjusted[role] = colors.oklch_to_hex(
+            colors.clamp(lightness + coeff * contrast), chroma, hue
+        )
+    return adjusted
+
+
 def build_builtin_palette(
     seed_hex: str,
     scheme: str = "tonal-spot",
     source_colors: Iterable[str] = (),
     source_index: int = 0,
+    contrast: float = 0.0,
 ) -> Palette:
     """Generate a Material-like palette using the built-in OKLCH engine."""
     lightness, chroma, hue = colors.hex_to_oklch(seed_hex)
@@ -544,17 +641,17 @@ def build_builtin_palette(
     tonal: dict[str, dict[int, str]] = {}
     for name in ("primary", "secondary", "tertiary", "neutral", "neutral_variant"):
         tonal[name] = _tones(*params[name])
-    tonal["error"] = _tones(25.0, 0.14)
-    tonal["success"] = _tones(145.0, 0.12)
-    tonal["warning"] = _tones(70.0, 0.13)
+    tonal["error"] = _tones(28.0, 0.17)
+    tonal["success"] = _tones(155.0, 0.16)
+    tonal["warning"] = _tones(85.0, 0.16)
 
     source_list = [color for color in source_colors if color]
     return Palette(
         engine="builtin",
         scheme=scheme,
         seed=seed_hex,
-        light=_roles_from_tonal(tonal, dark=False),
-        dark=_roles_from_tonal(tonal, dark=True),
+        light=_apply_contrast(_roles_from_tonal(tonal, dark=False), "light", contrast),
+        dark=_apply_contrast(_roles_from_tonal(tonal, dark=True), "dark", contrast),
         tonal=tonal,
         source_colors=source_list or [seed_hex],
         source_index=source_index,
