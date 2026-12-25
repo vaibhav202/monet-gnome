@@ -14,15 +14,14 @@ gi.require_version("Adw", "1")
 gi.require_version("Gdk", "4.0")
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
 
-from . import backends, colors, gsettings, paths
+from . import backends, colors, paths
 from .config import Config, load_config, save_config
-from .engine import INTERFACE_SCHEMA, Engine, resolve_mode
+from .engine import Engine, resolve_mode
 from .matugen import MatugenEngine
 from .palette import SCHEMES, SCHEME_KEYS, Palette
 from .paths import APP_ID, VERSION
 from .preview import (
     APP_CSS,
-    describe_active,
     render_preview_css,
     render_source_css,
     render_swatch_css,
@@ -31,16 +30,16 @@ from .preview import (
 from .state import State
 
 SCHEME_DESCRIPTIONS = {
-    "tonal-spot": "Calm, balanced Material default with softly tinted surfaces",
-    "vibrant": "Higher chroma and livelier accents",
-    "expressive": "Playful shifted hues and vivid accents",
-    "content": "Keeps more of the wallpaper's own character",
-    "fidelity": "Closest match to the wallpaper's colors",
-    "rainbow": "Spreads the seed hue across the spectrum",
-    "fruit-salad": "Bold, contrasting color combinations",
-    "monochrome": "Pure grayscale surfaces and accents",
-    "neutral": "Muted, almost gray tones",
-    "smart": "Let the engine pick the most suitable scheme",
+    "tonal-spot": "Balanced and calm",
+    "vibrant": "Bright and lively",
+    "expressive": "Playful and bold",
+    "content": "True to your wallpaper",
+    "fidelity": "Closest to your wallpaper",
+    "rainbow": "Every hue, evenly spread",
+    "fruit-salad": "Bold contrasting colors",
+    "monochrome": "Black and white only",
+    "neutral": "Soft and muted",
+    "smart": "Best match for your wallpaper",
 }
 
 ENGINE_KEYS = ("auto", "matugen", "builtin")
@@ -50,80 +49,80 @@ SWITCH_CONFIG = (
     (
         "apply_gtk4",
         "gtk4",
-        "GTK4 and libadwaita apps",
-        "Writes a Monet color layer to ~/.config/gtk-4.0/gtk.css and gtk-dark.css",
+        "GTK4 apps",
+        "Theme colors for GTK4 and libadwaita apps",
     ),
     (
         "apply_gtk3",
         "gtk3",
         "GTK3 apps",
-        "Colors GTK3 apps through user CSS, on stock Adwaita or any installed theme",
+        "Theme colors for GTK3 apps",
     ),
     (
         "modern_gtk3",
         "gtk3",
-        "Modern GTK3 tweaks",
-        "Rounded buttons, flat header bars, pill scrollbars and cleaner popovers",
+        "Modern GTK3 look",
+        "Rounded buttons and cleaner dialogs",
     ),
     (
         "apply_qt",
         "qt",
         "Qt apps",
-        "Sets QT_QPA_PLATFORMTHEME=gtk3 so Qt apps follow your GTK colors and dialogs",
+        "Make Qt apps follow your GTK theme",
     ),
     (
         "apply_flatpak",
         "flatpak",
         "Flatpak apps",
-        "Shares the GTK config folders and Qt platform env with sandboxed apps",
+        "Share the theme with Flatpak apps",
     ),
     (
         "apply_ptyxis",
         "ptyxis",
         "Ptyxis terminal",
-        "Generates a Monet ANSI palette and selects it in your Ptyxis profiles",
+        "Theme the Ptyxis terminal",
     ),
     (
         "apply_zed",
         "zed",
         "Zed editor",
-        "Generates a native Monet light/dark theme family and selects it in Zed",
+        "Theme the Zed editor",
     ),
     (
         "apply_vscode",
         "vscode",
         "VS Code",
-        "Generates a Monet light/dark theme extension and selects it in VS Code",
+        "Theme VS Code",
     ),
     (
         "apply_firefox",
         "firefox",
         "Firefox",
-        "Themes Firefox via Pywalfox when installed, otherwise with generated user CSS",
+        "Theme Firefox",
     ),
     (
         "apply_shell",
         "shell",
         "GNOME Shell",
-        "Generates a Material Shell theme for the panel, overview and lock screen via Monet's Shell extension",
+        "Panel, overview and lock screen colors",
     ),
     (
         "apply_gdm",
         "gdm",
-        "GDM login screen",
-        "Themes the GDM login screen and background; asks for admin authorization once, then updates automatically",
+        "Login screen",
+        "Also theme the login screen (asks for your password once)",
     ),
     (
         "sync_accent",
         "accent",
-        "GNOME accent color",
-        "Sets GNOME's accent to the palette's nearest color (also used by GNOME Shell)",
+        "GNOME accent",
+        "Match the system accent to your theme",
     ),
     (
         "auto_apply",
         "",
-        "Automatic re-theming",
-        "Background service re-themes when the wallpaper or system dark mode changes",
+        "Automatic updates",
+        "Re-theme when your wallpaper or light/dark mode changes",
     ),
 )
 
@@ -143,9 +142,6 @@ _SWITCH_CATEGORIES = {
     "sync_accent": "system",
     "auto_apply": "system",
 }
-
-_MINI_DOTS = ("dot", "dot2", "dot3")
-
 
 # ---------------------------------------------------------------------------
 # Worker functions (run off the main thread)
@@ -257,7 +253,7 @@ class MonetWindow(Adw.ApplicationWindow):
 
         self.apply_button = Gtk.Button(label="Apply")
         self.apply_button.add_css_class("suggested-action")
-        self.apply_button.set_tooltip_text("Apply this theme to enabled apps (Ctrl+Enter)")
+        self.apply_button.set_tooltip_text("Apply theme (Ctrl+Enter)")
         self.apply_button.connect("clicked", self._on_apply)
         header.pack_end(self.apply_button)
 
@@ -377,7 +373,7 @@ class MonetWindow(Adw.ApplicationWindow):
         self.preview_title = Gtk.Label(label="Preparing preview…", xalign=0)
         self.preview_title.add_css_class("monet-preview-title")
         self.preview_title.set_ellipsize(Pango.EllipsizeMode.END)
-        self.preview_subtitle = Gtk.Label(label="Reading wallpaper and building palette", xalign=0)
+        self.preview_subtitle = Gtk.Label(label="Loading your colors…", xalign=0)
         self.preview_subtitle.add_css_class("monet-preview-subtitle")
         self.preview_subtitle.set_wrap(True)
         self.preview_subtitle.set_xalign(0)
@@ -414,17 +410,26 @@ class MonetWindow(Adw.ApplicationWindow):
         window = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True)
         window.add_css_class(f"{prefix}-canvas")
 
+        # GNOME/libadwaita headerbar: centered title, one close button on
+        # the right (no traffic-light dots — this is a GNOME preview).
         chrome = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
         chrome.add_css_class(f"{prefix}-chrome")
-        for dot_class in _MINI_DOTS:
-            dot = Gtk.Box(valign=Gtk.Align.CENTER)
-            dot.add_css_class(f"{prefix}-{dot_class}")
-            dot.set_size_request(7, 7)
-            chrome.append(dot)
+        spacer = Gtk.Box()
+        spacer.set_size_request(18, 18)
+        chrome.append(spacer)
         chrome_title = Gtk.Label(label="Monet", hexpand=True)
         chrome_title.add_css_class(f"{prefix}-chrome-title")
         chrome_title.set_hexpand(True)
+        chrome_title.set_halign(Gtk.Align.CENTER)
         chrome.append(chrome_title)
+        close_button = Gtk.Button(valign=Gtk.Align.CENTER, halign=Gtk.Align.CENTER)
+        close_button.add_css_class(f"{prefix}-close-button")
+        close_button.set_size_request(18, 18)
+        close_button.set_focusable(False)
+        close_icon = Gtk.Image.new_from_icon_name("window-close-symbolic")
+        close_icon.set_pixel_size(9)
+        close_button.set_child(close_icon)
+        chrome.append(close_button)
         window.append(chrome)
 
         body = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0, hexpand=True)
@@ -440,7 +445,7 @@ class MonetWindow(Adw.ApplicationWindow):
 
         main = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5, hexpand=True)
         main.add_css_class(f"{prefix}-main")
-        heading = Gtk.Label(label="Material You", xalign=0)
+        heading = Gtk.Label(label="Appearance", xalign=0)
         heading.add_css_class(f"{prefix}-heading")
         main.append(heading)
         subtext = Gtk.Label(label="Colors from your wallpaper", xalign=0)
@@ -450,7 +455,7 @@ class MonetWindow(Adw.ApplicationWindow):
 
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
         card.add_css_class(f"{prefix}-card")
-        card_title = Gtk.Label(label="Dynamic color", xalign=0)
+        card_title = Gtk.Label(label="Theme colors", xalign=0)
         card_title.add_css_class(f"{prefix}-card-title")
         card.append(card_title)
         line_one = Gtk.Box()
@@ -511,15 +516,15 @@ class MonetWindow(Adw.ApplicationWindow):
         # Mode -----------------------------------------------------------------
         self.mode_row = Adw.ActionRow()
         self.mode_row.set_title("Mode")
-        self.mode_row.set_subtitle("Auto follows the system light/dark preference")
+        self.mode_row.set_subtitle("Follow your system light/dark setting")
         mode_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
         mode_box.add_css_class("linked")
         mode_box.set_valign(Gtk.Align.CENTER)
         first: Gtk.ToggleButton | None = None
         for key, label, tip in (
-            ("auto", "Auto", "Follow the system light/dark preference"),
-            ("light", "Light", "Always use the light palette and setting"),
-            ("dark", "Dark", "Always use the dark palette and setting"),
+            ("auto", "Auto", "Follow system light/dark"),
+            ("light", "Light", "Always light"),
+            ("dark", "Dark", "Always dark"),
         ):
             button = Gtk.ToggleButton(label=label)
             button.set_tooltip_text(tip)
@@ -548,17 +553,17 @@ class MonetWindow(Adw.ApplicationWindow):
         seed_box.set_valign(Gtk.Align.CENTER)
 
         dialog = Gtk.ColorDialog()
-        dialog.set_title("Pick a seed color")
+        dialog.set_title("Pick a color")
         dialog.set_with_alpha(False)
         dialog.set_modal(True)
         self.seed_button = Gtk.ColorDialogButton.new(dialog)
-        self.seed_button.set_tooltip_text("Pick a custom seed color")
+        self.seed_button.set_tooltip_text("Pick a color")
         self.seed_button.set_rgba(_rgba_from_hex("#6750a4"))
         self.seed_button.connect("notify::rgba", self._on_seed_rgba_changed)
         seed_box.append(self.seed_button)
 
         self.use_wallpaper_button = Gtk.Button(label="Use wallpaper")
-        self.use_wallpaper_button.set_tooltip_text("Derive the palette from the wallpaper again")
+        self.use_wallpaper_button.set_tooltip_text("Use your wallpaper's colors")
         self.use_wallpaper_button.connect("clicked", self._on_use_wallpaper)
         seed_box.append(self.use_wallpaper_button)
         self.seed_row.add_suffix(seed_box)
@@ -567,7 +572,7 @@ class MonetWindow(Adw.ApplicationWindow):
         # Source color -----------------------------------------------------------
         self.source_row = Adw.ActionRow()
         self.source_row.set_title("Wallpaper color")
-        self.source_row.set_subtitle("Choose which extracted color drives the palette")
+        self.source_row.set_subtitle("Which wallpaper color to use")
         self.source_row.set_visible(False)
         self.source_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         self.source_box.set_valign(Gtk.Align.CENTER)
@@ -576,7 +581,7 @@ class MonetWindow(Adw.ApplicationWindow):
 
         # Engine ---------------------------------------------------------------
         self.engine_row = Adw.ComboRow()
-        self.engine_row.set_title("Palette engine")
+        self.engine_row.set_title("Color engine")
         self.engine_row.set_model(Gtk.StringList.new(list(ENGINE_LABELS)))
         self.engine_row.connect("notify::selected", self._on_engine_changed)
         group.add(self.engine_row)
@@ -588,31 +593,28 @@ class MonetWindow(Adw.ApplicationWindow):
             2,
         )
         self.contrast_row.set_title("Extra contrast")
-        self.contrast_row.set_subtitle("Tune surface separation with matugen (−1 to 1)")
+        self.contrast_row.set_subtitle("How much to increase contrast")
         self.contrast_row.connect("notify::value", self._on_contrast_changed)
         group.add(self.contrast_row)
 
-        # Material Symbols -----------------------------------------------------
-        self.material_icons_row = Adw.SwitchRow()
-        self.material_icons_row.set_title("Material Symbols icons")
-        self.material_icons_row.set_subtitle(
-            "Google Material Symbols (rounded) for panel, button and menu "
-            "icons — app logos unchanged"
+        # Accent folders -------------------------------------------------------
+        self.accent_folders_row = Adw.SwitchRow()
+        self.accent_folders_row.set_title("Accent-colored folders")
+        self.accent_folders_row.set_subtitle("Folders in your accent color")
+        self.accent_folders_row.connect(
+            "notify::active", self._on_accent_folders_changed
         )
-        self.material_icons_row.connect(
-            "notify::active", self._on_material_icons_changed
-        )
-        group.add(self.material_icons_row)
+        group.add(self.accent_folders_row)
         return group
 
     def _build_backends_group(self, category: str) -> Gtk.Widget:
         group = Adw.PreferencesGroup()
         if category == "apps":
             group.set_title("Applications")
-            group.set_description("Extra apps Monet can theme")
+            group.set_description("Theme your other apps too")
         else:
             group.set_title("Desktop")
-            group.set_description("Choose which parts of the desktop Monet should theme")
+            group.set_description("Parts of GNOME to theme")
 
         availability = {}
         for backend in backends.BACKENDS:
@@ -629,7 +631,7 @@ class MonetWindow(Adw.ApplicationWindow):
                 if not available:
                     subtitle = detail
                 elif backend_key == "qt" and "adwaita-qt" not in detail:
-                    subtitle = subtitle + ". Tip: install adwaita-qt6 for Adwaita-style widgets"
+                    subtitle = subtitle + ". Tip: install adwaita-qt6 for matching widgets"
             row.set_subtitle(subtitle)
             if not available:
                 row.set_sensitive(False)
@@ -641,7 +643,7 @@ class MonetWindow(Adw.ApplicationWindow):
     def _build_status_group(self) -> Gtk.Widget:
         self.status_group = Adw.PreferencesGroup()
         self.status_group.set_title("Status")
-        self.status_group.set_description("What the last Apply changed")
+        self.status_group.set_description("Results from the last apply")
         return self.status_group
 
     def _build_reset_group(self) -> Gtk.Widget:
@@ -650,7 +652,7 @@ class MonetWindow(Adw.ApplicationWindow):
         row = Adw.ActionRow()
         row.set_title("Reset Monet GNOME")
         row.set_subtitle(
-            "Remove Monet CSS, Shell theme and GDM login theme, restore GNOME accent, theme, color scheme and Qt environment"
+            "Undo all Monet changes and restore your original settings"
         )
         button = Gtk.Button(label="Reset…")
         button.add_css_class("destructive-action")
@@ -670,7 +672,7 @@ class MonetWindow(Adw.ApplicationWindow):
         if config.engine in ENGINE_KEYS:
             self.engine_row.set_selected(ENGINE_KEYS.index(config.engine))
         self.contrast_row.set_value(float(config.contrast))
-        self.material_icons_row.set_active(bool(config.material_icons))
+        self.accent_folders_row.set_active(bool(config.accent_folders))
 
         if config.seed != "auto":
             self.seed_button.set_rgba(_rgba_from_hex(config.seed))
@@ -731,39 +733,28 @@ class MonetWindow(Adw.ApplicationWindow):
         if config.seed == "auto":
             if self.preview_palette is not None and self._preview_ready:
                 palette = self.preview_palette
-                c = self.source_colors
-                index = min(max(0, config.source_index), max(0, len(c) - 1)) if c else 0
-                source_note = f" · source {index + 1} of {len(c)}" if len(c) > 1 else ""
-                self.seed_row.set_subtitle(f"From wallpaper · {palette.seed}{source_note}")
+                self.seed_row.set_subtitle(f"From wallpaper · {palette.seed}")
             else:
                 self.seed_row.set_subtitle("From wallpaper")
             self.use_wallpaper_button.set_sensitive(False)
         else:
-            self.seed_row.set_subtitle(f"Custom color · {config.seed}")
+            self.seed_row.set_subtitle(f"Custom · {config.seed}")
             self.use_wallpaper_button.set_sensitive(True)
 
         self.scheme_row.set_subtitle(SCHEME_DESCRIPTIONS.get(config.scheme, ""))
 
         version = self.matugen.version if self.matugen_available else None
         if config.engine == "auto":
-            if version:
-                self.engine_row.set_subtitle(f"Automatic · matugen {version} with built-in fallback")
-            else:
-                self.engine_row.set_subtitle("Automatic · matugen is not installed, using built-in OKLCH")
+            self.engine_row.set_subtitle("Automatic")
         elif config.engine == "matugen":
-            self.engine_row.set_subtitle(
-                f"matugen {version} · full Material scheme family" if version else "matugen is not installed"
-            )
+            self.engine_row.set_subtitle(f"matugen {version}" if version else "Needs matugen")
         else:
-            self.engine_row.set_subtitle("Built-in OKLCH generator · no external dependency")
+            self.engine_row.set_subtitle("Built-in · works offline")
 
         contrast_available = self.matugen_available and config.engine in ("auto", "matugen")
         self.contrast_row.set_sensitive(contrast_available)
         if not contrast_available:
-            if config.engine == "builtin":
-                self.contrast_row.set_subtitle("Only used by the matugen engine")
-            else:
-                self.contrast_row.set_subtitle("matugen is not installed; using the built-in engine")
+            self.contrast_row.set_subtitle("Only for matugen")
 
     def _on_mode_toggled(self, button: Gtk.ToggleButton, key: str) -> None:
         if self._updating:
@@ -804,13 +795,13 @@ class MonetWindow(Adw.ApplicationWindow):
         self.config.engine = engine
         self._commit_config(preview_now=True)
 
-    def _on_material_icons_changed(self, row: Adw.SwitchRow, _pspec: Any) -> None:
+    def _on_accent_folders_changed(self, row: Adw.SwitchRow, _pspec: Any) -> None:
         if self._updating:
             return
         value = bool(row.get_active())
-        if value == bool(self.config.material_icons):
+        if value == bool(self.config.accent_folders):
             return
-        self.config.material_icons = value
+        self.config.accent_folders = value
         self._commit_config()
 
     def _on_contrast_changed(self, row: Adw.SpinRow, _pspec: Any) -> None:
@@ -1103,9 +1094,8 @@ class MonetWindow(Adw.ApplicationWindow):
         dialog = Adw.AlertDialog()
         dialog.set_heading("Reset Monet GNOME?")
         dialog.set_body(
-            "Monet will remove its CSS layers, GNOME Shell theme and optional GDM login-screen theme, "
-            "and restore the GNOME accent, color scheme, GTK theme, Shell theme settings and Qt "
-            "environment overrides it changed. Saved preferences are kept."
+            "Undo all Monet changes and restore your original settings? "
+            "Your saved preferences are kept."
         )
         dialog.add_response("cancel", "Cancel")
         dialog.add_response("reset", "Reset")
@@ -1205,17 +1195,15 @@ class MonetWindow(Adw.ApplicationWindow):
         about.set_developer_name("Monet GNOME contributors")
         about.set_version(VERSION)
         about.set_comments(
-            "Material You theming for GNOME. Monet builds a full Material color scheme from "
-            "your wallpaper and colors GTK4/libadwaita, GTK3, Qt and Flatpak apps, the GNOME "
-            "Shell and optionally the GDM login screen to match — with a built-in preview, "
-            "live palette controls and clean reset."
+            "Theme your whole desktop from your wallpaper — apps, "
+            "GNOME Shell and the login screen."
         )
         about.set_license_type(Gtk.License.MIT_X11)
         about.set_copyright("© 2026 Monet GNOME contributors")
         about.set_developers(["Monet GNOME contributors"])
         about.add_acknowledgement_section(
             "Powered by",
-            ["matugen by InioX (GPL-2.0) — optional external palette engine", "GTK, libadwaita and GNOME"],
+            ["matugen by InioX (GPL-2.0)", "GTK, libadwaita and GNOME"],
         )
         about.present(self)
 
