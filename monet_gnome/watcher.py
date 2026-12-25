@@ -14,7 +14,7 @@ gi.require_version("Gio", "2.0")
 gi.require_version("GLib", "2.0")
 from gi.repository import Gio, GLib  # noqa: E402
 
-from . import paths
+from . import folder_icons, gsettings, paths
 from .config import load_config
 from .engine import BACKGROUND_SCHEMA, INTERFACE_SCHEMA, Engine, resolve_mode
 
@@ -122,9 +122,17 @@ class Watcher:
             return
         self._schedule("system light/dark mode changed")
 
-    def _on_interface_changed(self, *_args: Any) -> None:
+    def _on_interface_changed(self, key: str | None = None) -> None:
         # Font/icon choices feed the GDM greeter profile; re-apply so the
-        # login screen keeps following the user's desktop settings.
+        # login screen keeps following the user's desktop settings.  Our
+        # own icon-theme switch is not a user change — ignore its echo so
+        # the accent-folders backend cannot race itself via the watcher.
+        if key == "icon-theme" and load_config().accent_folders:
+            if (
+                gsettings.get_string(INTERFACE_SCHEMA, "icon-theme", "")
+                == folder_icons.THEME_NAME
+            ):
+                return
         self._schedule("desktop font/icon settings changed")
 
     def _on_wallpaper_uri(self, *_args: Any) -> None:
@@ -223,7 +231,11 @@ class Watcher:
             "icon-theme",
             "cursor-theme",
         ):
-            self._watch_setting(INTERFACE_SCHEMA, key, self._on_interface_changed)
+            self._watch_setting(
+                INTERFACE_SCHEMA,
+                key,
+                lambda *_args, _key=key: self._on_interface_changed(_key),
+            )
         self._watch_setting(BACKGROUND_SCHEMA, "picture-uri", self._on_wallpaper_uri)
         self._watch_setting(BACKGROUND_SCHEMA, "picture-uri-dark", self._on_wallpaper_uri)
         paths.ensure_directories()
