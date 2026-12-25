@@ -276,11 +276,271 @@ selection {
   background-color: @theme_selected_bg_color;
   color: @theme_selected_fg_color;
 }
-link {
+*:link {
   color: @accent_bg_color;
 }
 progressbar progress {
   background-color: @theme_selected_bg_color;
+}
+/* Dialogs (About, preferences): flat libadwaita-like surfaces instead of
+   stock Adwaita's gray dialog boxes. */
+dialog, dialog.background {
+  background-color: @theme_bg_color;
+  color: @theme_fg_color;
+}
+dialog .background {
+  background-color: @theme_bg_color;
+}
+/* Header-bar linked groups (About/Credits/License, stack switchers):
+   transparent until checked, like a libadwaita switcher. */
+headerbar .linked > button:not(:checked) {
+  background-color: transparent;
+  background-image: none;
+  border-color: transparent;
+  box-shadow: none;
+}
+headerbar .linked > button:checked {
+  background-color: alpha(@accent_bg_color, 0.28);
+}
+/* Uniform title buttons and comfortable button padding, as in libadwaita. */
+button.titlebutton {
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0;
+}
+.linked button {
+  padding: 5px 10px;
+}
+switch {
+  min-width: 52px;
+  min-height: 28px;
+  border-radius: 999px;
+}
+switch > slider {
+  min-width: 20px;
+  min-height: 20px;
+  border-radius: 999px;
+}
+/* Flat header-bar buttons like libadwaita: no gradient boxes or shadows. */
+headerbar button {
+  background-color: transparent;
+  background-image: none;
+  border-color: transparent;
+  box-shadow: none;
+  text-shadow: none;
+  padding: 5px 8px;
+}
+headerbar button:hover {
+  background-color: alpha(@theme_fg_color, 0.08);
+}
+headerbar button:active, headerbar button:checked {
+  background-color: alpha(@theme_fg_color, 0.12);
+}
+headerbar button.suggested-action {
+  background-color: @theme_selected_bg_color;
+  color: @theme_selected_fg_color;
+}
+headerbar button.destructive-action {
+  background-color: @error_bg_color;
+  color: @error_fg_color;
+}
+/* Menus/popovers: inset rounded rows, Monet hover/selection, and no
+   dashed focus boxes (Adwaita's global rule dashes every outline). */
+menu, .menu, .context-menu {
+  padding: 6px;
+}
+menuitem {
+  margin: 1px 2px;
+}
+menu menuitem:hover, .menu menuitem:hover, .context-menu menuitem:hover,
+modelbutton.flat:hover, .menuitem.button.flat:hover {
+  background-color: alpha(@theme_fg_color, 0.10);
+}
+modelbutton.flat:selected, .menuitem.button.flat:selected {
+  background-color: alpha(@theme_fg_color, 0.14);
+}
+menuitem:focus, modelbutton:focus {
+  outline: none;
+  box-shadow: none;
+}
+popover.background {
+  padding: 6px;
+}
+/* Checked toggles use the Monet accent instead of Adwaita blue. */
+check:checked, radio:checked,
+.content-view check:checked, .content-view radio:checked {
+  background-color: @theme_selected_bg_color;
+  background-image: none;
+  border-color: @theme_selected_bg_color;
+  color: @theme_selected_fg_color;
+}
+/* Adwaita hardcodes #353535 surfaces; follow the Monet window color. */
+.background {
+  background-color: @theme_bg_color;
+  color: @theme_fg_color;
+}
+.background:backdrop {
+  background-color: @theme_bg_color;
+}
+textview border {
+  background-color: @theme_bg_color;
+}
+/* Adwaita hardcodes several surfaces (#353535/#313131/#2d2d2d and blue
+   #15539e selections); follow the Monet palette instead. */
+.view, iconview, .view text, iconview text, textview text {
+  background-color: @theme_base_color;
+  color: @theme_text_color;
+}
+.sidebar, stacksidebar.sidebar {
+  background-color: shade(@theme_bg_color, 0.92);
+}
+.sidebar:backdrop, stacksidebar.sidebar:backdrop {
+  background-color: shade(@theme_bg_color, 0.92);
+}
+notebook > stack:not(:only-child), notebook > stack:not(:only-child):backdrop {
+  background-color: @theme_bg_color;
+}
+notebook > header.top > tabs > tab:checked {
+  box-shadow: inset 0 -4px @accent_bg_color;
+}
+notebook > header.bottom > tabs > tab:checked {
+  box-shadow: inset 0 4px @accent_bg_color;
+}
+notebook > header.left > tabs > tab:checked {
+  box-shadow: inset -4px 0 @accent_bg_color;
+}
+notebook > header.right > tabs > tab:checked {
+  box-shadow: inset 4px 0 @accent_bg_color;
+}
+.sidebar row {
+  border-radius: 8px;
+  margin: 2px 6px;
+}
+row:selected, .sidebar row:selected, stacksidebar row:selected {
+  background-color: alpha(@theme_fg_color, 0.12);
+  color: @theme_fg_color;
+}
+entry selection, textview text selection, .view text selection {
+  background-color: @theme_selected_bg_color;
+  color: @theme_selected_fg_color;
+}
+frame > border, .frame {
+  border-color: @borders;
+}
+toolbar, messagedialog .titlebar {
+  background-color: @theme_bg_color;
+}
+/* Dialog header-bar switchers are pills, like libadwaita view switchers,
+   not joined segments. */
+dialog headerbar .linked > button {
+  border-radius: 9999px;
+  margin: 3px 2px;
+}
+dialog headerbar .linked:not(.vertical) > button:dir(ltr):not(:first-child),
+dialog headerbar .linked:not(.vertical) > button:dir(rtl):not(:last-child),
+dialog headerbar .linked:not(.vertical) > button:dir(ltr):not(:last-child),
+dialog headerbar .linked:not(.vertical) > button:dir(rtl):not(:first-child) {
+  border-radius: 9999px;
+}
+/* Close title buttons get the subtle circular background libadwaita uses. */
+button.titlebutton.close {
+  background-color: alpha(@theme_fg_color, 0.08);
+  min-width: 24px;
+  min-height: 24px;
+}
+button.titlebutton.close:hover {
+  background-color: alpha(@theme_fg_color, 0.14);
+}
+/* Adwaita hardcodes surfaces, borders and accent blues throughout its
+   stylesheet (686 literal-hex declarations); re-point the common widgets
+   at Monet colors with same-or-higher specificity overrides. */
+button {
+  background-color: shade(@theme_bg_color, 1.12);
+}
+button:hover {
+  background-color: shade(@theme_bg_color, 1.18);
+}
+button:active, button:checked {
+  background-color: shade(@theme_bg_color, 0.95);
+}
+button:disabled, entry:disabled, label:disabled {
+  color: @insensitive_fg_color;
+}
+.gtkstyle-fallback {
+  background-color: @theme_bg_color;
+  color: @theme_fg_color;
+}
+menubar {
+  background-color: @theme_bg_color;
+}
+menubar > menuitem:hover, .menubar > menuitem:hover {
+  color: @accent_bg_color;
+  box-shadow: inset 0 -3px @accent_bg_color;
+}
+toolbar {
+  background-color: @theme_bg_color;
+}
+popover.background:backdrop {
+  background-color: @popover_bg_color;
+}
+notebook > header tab:backdrop:checked.reorderable-page {
+  background-color: @theme_bg_color;
+}
+scrollbar slider {
+  background-color: alpha(@theme_fg_color, 0.28);
+  border: none;
+}
+scrollbar slider:hover {
+  background-color: alpha(@theme_fg_color, 0.40);
+}
+scrollbar slider:hover:active, scrollbar button:active,
+scrollbar button:checked {
+  background-color: alpha(@theme_fg_color, 0.55);
+}
+scale trough {
+  background-color: alpha(@theme_fg_color, 0.15);
+}
+scale highlight {
+  background-color: @theme_selected_bg_color;
+}
+switch {
+  background-color: alpha(@theme_fg_color, 0.15);
+}
+progressbar trough {
+  background-color: alpha(@theme_fg_color, 0.12);
+}
+tooltip {
+  background-color: @popover_bg_color;
+  color: @popover_fg_color;
+}
+.view:selected, iconview:selected, treeview.view:selected,
+flowbox flowboxchild:selected, .content-view .tile:selected {
+  background-color: alpha(@theme_selected_bg_color, 0.25);
+  color: @theme_fg_color;
+}
+actionbar, actionbar > revealer > box {
+  background-color: transparent;
+}
+actionbar > revealer > box {
+  border-top: 1px solid @borders;
+}
+calendar:selected {
+  background-color: @theme_selected_bg_color;
+  color: @theme_selected_fg_color;
+}
+combobox:drop(active) button.combo, button:drop(active) {
+  border-color: @accent_bg_color;
+  box-shadow: inset 0 0 0 1px @accent_bg_color;
+  color: @accent_bg_color;
+}
+rubberband {
+  border-color: @accent_bg_color;
+  background-color: alpha(@accent_bg_color, 0.20);
+}
+stacksidebar row.needs-attention > label,
+.stack-switcher > button.needs-attention > label,
+.stack-switcher > button.needs-attention > image {
+  background-image: -gtk-gradient(radial, center center, 0, center center, 0.5, to(@accent_bg_color), to(transparent)), -gtk-gradient(radial, center center, 0, center center, 0.45, to(rgba(0, 0, 0, 0.834353)), to(transparent));
 }
 """
 
@@ -310,6 +570,19 @@ def render_gtk3_css(palette: Palette, mode: str, modern: bool = True) -> str:
             "unfocused_borders": roles["outline_variant"],
             "content_view_bg": mapping["view_bg_color"],
             "text_view_bg": mapping["view_bg_color"],
+            "wm_bg_a": f"shade({mapping['headerbar_bg_color']}, 1.2)",
+            "wm_bg_b": mapping["headerbar_bg_color"],
+            "wm_title": mapping["headerbar_fg_color"],
+            "wm_unfocused_title": mapping["headerbar_fg_color"],
+            "wm_highlight": "rgba(0, 0, 0, 0)",
+            "wm_borders_edge": f"alpha({mapping['headerbar_fg_color']}, 0.07)",
+            "wm_shadow": "alpha(black, 0.35)",
+            "wm_border": "alpha(black, 0.18)",
+            "wm_button_hover_color_a": f"shade({mapping['headerbar_bg_color']}, 1.3)",
+            "wm_button_hover_color_b": mapping["headerbar_bg_color"],
+            "wm_button_active_color_a": f"shade({mapping['headerbar_bg_color']}, 0.85)",
+            "wm_button_active_color_b": f"shade({mapping['headerbar_bg_color']}, 0.89)",
+            "wm_button_active_color_c": f"shade({mapping['headerbar_bg_color']}, 0.9)",
         }
     )
 
