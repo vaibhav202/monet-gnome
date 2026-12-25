@@ -298,7 +298,15 @@ class ShellThemeRenderTests(unittest.TestCase):
         css = shell_theme.render_shell_css(palette, "light", template=template)
         rules = _rules(css)
         by_selector = {parts[0]: declarations for parts, declarations in rules if len(parts) == 1}
-        self.assertEqual(set(by_selector), {".icon-button", ".login-dialog-button.cancel-button"})
+        self.assertEqual(
+            set(by_selector),
+            {
+                ".icon-button",
+                ".login-dialog-button.cancel-button",
+                ".toggle-switch .handle",
+                ".toggle-switch:checked .handle",
+            },
+        )
         self.assertEqual(by_selector[".icon-button"]["color"], palette.light["on_surface"])
         self.assertIn(palette.light["on_surface"], by_selector[".icon-button"]["background-color"])
         self.assertEqual(
@@ -352,6 +360,16 @@ class ShellThemeRenderTests(unittest.TestCase):
                 self.assertEqual(_declaration(css, ".accent", "color"), roles["on_primary"])
                 self.assertIn(roles["primary"], _declaration(css, ".accent", "border"))
                 self.assertIn(roles["error"], _declaration(css, ".semantic", "border-color"))
+                self.assertIn(
+                    ".toggle-switch .handle {\n"
+                    f"  background-color: {roles['on_surface_variant']};",
+                    css,
+                )
+                self.assertIn(
+                    ".toggle-switch:checked .handle {\n"
+                    f"  background-color: {roles['on_primary']};",
+                    css,
+                )
                 allowed = set(palette.light.values()) | set(palette.dark.values())
                 found = {match.group(0).lower() for match in _HEX_RE.finditer(css)}
                 self.assertLessEqual(found, allowed)
