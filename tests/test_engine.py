@@ -64,7 +64,7 @@ class EngineFlowTests(unittest.TestCase):
                 "qt": "applied",
                 "flatpak": "skipped",
                 "shell": "applied",
-                "material-icons": "skipped",
+                "accent-folders": "applied",
                 "gdm": "skipped",
                 "accent": "applied",
             },
@@ -105,7 +105,10 @@ class EngineFlowTests(unittest.TestCase):
         self.assertEqual(
             gsettings.get_string(QT_SCHEMA, "accent-color"), colors.nearest_accent(palette.seed)
         )
-        self.assertEqual(gsettings.get_string(QT_SCHEMA, "gtk-theme"), "Adwaita-dark")
+        self.assertEqual(
+            gsettings.get_string(QT_SCHEMA, "gtk-theme"),
+            backends.choose_gtk3_theme("Adwaita", "dark"),
+        )
 
         state = State()
         self.assertEqual(state.data["original"]["color-scheme"], "default")
@@ -203,6 +206,7 @@ class EngineFlowTests(unittest.TestCase):
         config.apply_firefox = False
         config.apply_qt = False
         config.apply_shell = False
+        config.accent_folders = False
         config.sync_accent = False
         second = Engine().apply(config=config, save=True)
         self.assertTrue(second.ok, [(r.key, r.status, r.detail) for r in second.reports])
@@ -219,7 +223,7 @@ class EngineFlowTests(unittest.TestCase):
                 "qt": "skipped",
                 "flatpak": "skipped",
                 "shell": "skipped",
-                "material-icons": "skipped",
+                "accent-folders": "skipped",
                 "gdm": "skipped",
                 "accent": "skipped",
             },
@@ -384,6 +388,29 @@ class EngineFlowTests(unittest.TestCase):
 class PaletteSelectionTests(unittest.TestCase):
     def setUp(self) -> None:
         reset_environment()
+
+    def test_smart_scheme_resolves_from_seed_chroma(self) -> None:
+        engine = Engine()
+        vibrant = engine.build_palette(
+            Config(engine="builtin", seed="#e53935", scheme="smart"), "dark"
+        )
+        self.assertEqual(vibrant.scheme, "vibrant")
+        self.assertEqual(vibrant.scheme_label, "Vibrant")
+
+        tonal = engine.build_palette(
+            Config(engine="builtin", seed="#4a6fa5", scheme="smart"), "dark"
+        )
+        self.assertEqual(tonal.scheme, "tonal-spot")
+
+        muted = engine.build_palette(
+            Config(engine="builtin", seed="#546e7a", scheme="smart"), "dark"
+        )
+        self.assertEqual(muted.scheme, "content")
+
+        gray = engine.build_palette(
+            Config(engine="builtin", seed="#808080", scheme="smart"), "dark"
+        )
+        self.assertEqual(gray.scheme, "neutral")
 
     def test_custom_seed_and_source_index(self) -> None:
         config = Config(engine="builtin", seed="#ff5500", mode="dark", source_index=2)
@@ -614,13 +641,31 @@ class Gtk3ThemeChoiceTests(unittest.TestCase):
     def test_choose_gtk3_theme(self) -> None:
         available = {"Adwaita", "Adwaita-dark", "adw-gtk3", "adw-gtk3-dark"}
         with mock.patch.object(backends, "_theme_exists", side_effect=lambda name: name in available):
-            self.assertEqual(backends.choose_gtk3_theme("Adwaita", "dark"), "Adwaita-dark")
-            self.assertEqual(backends.choose_gtk3_theme("Adwaita-dark", "light"), "Adwaita")
+            # The Adwaita family canonicalizes to the bundled adw-gtk3 base.
+            self.assertEqual(backends.choose_gtk3_theme("Adwaita", "dark"), "adw-gtk3-dark")
+            self.assertEqual(backends.choose_gtk3_theme("Adwaita-dark", "light"), "adw-gtk3")
             self.assertEqual(backends.choose_gtk3_theme("adw-gtk3", "dark"), "adw-gtk3-dark")
             self.assertEqual(backends.choose_gtk3_theme("adw-gtk3-dark", "light"), "adw-gtk3")
             self.assertEqual(backends.choose_gtk3_theme("Unknown", "light"), "Adwaita")
             self.assertEqual(backends.choose_gtk3_theme("Unknown", "dark"), "Adwaita-dark")
-            self.assertEqual(backends.choose_gtk3_theme("", "light"), "Adwaita")
+            self.assertEqual(backends.choose_gtk3_theme("", "light"), "adw-gtk3")
+
+    def test_choose_falls_back_to_adwaita_without_bundle(self) -> None:
+        available = {"Adwaita", "Adwaita-dark"}
+        with mock.patch.object(backends, "_theme_exists", side_effect=lambda name: name in available), \
+                mock.patch.object(backends, "_bundled_gtk3_available", return_value=False):
+            self.assertEqual(backends.choose_gtk3_theme("Adwaita", "dark"), "Adwaita-dark")
+            self.assertEqual(backends.choose_gtk3_theme("adw-gtk3-dark", "light"), "Adwaita")
+
+    def test_bundled_adw_gtk3_installs_per_user(self) -> None:
+        reset_environment()
+        for name in backends.ADW_GTK3_THEMES:
+            self.assertTrue(backends._bundled_gtk3_available(name), name)
+        backends._install_bundled_gtk3_themes()
+        for name in backends.ADW_GTK3_THEMES:
+            installed = paths.DATA_HOME / "themes" / name / "gtk-3.0" / "gtk.css"
+            self.assertTrue(installed.is_file(), name)
+            self.assertTrue(backends._theme_exists(name), name)
 
 
 class QtBackendTests(unittest.TestCase):
