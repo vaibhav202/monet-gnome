@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as _dt
+import io
 import json
 import os
 import re
@@ -19,13 +20,14 @@ import shutil
 import stat
 import subprocess
 import sys
+import tarfile
 import tempfile
 from pathlib import Path
 from typing import Any
 
 THEME_NAME = "monet-gnome"
 EXTENSION_UUID = "monet-gnome-gdm@monetgnome.local"
-SHELL_VERSIONS = ["45", "46", "47", "48", "49", "50"]
+SHELL_VERSIONS = ["45", "46", "47", "48", "49", "50", "51"]
 DCONF_MARKER = "Managed by Monet GNOME"
 
 # Absolute paths inside the target root (which defaults to "/").
@@ -35,6 +37,12 @@ EXTENSION_DIR = f"/usr/share/gnome-shell/extensions/{EXTENSION_UUID}"
 DCONF_DIR = "/usr/share/gdm/dconf"
 DCONF_FILE = "/usr/share/gdm/dconf/91-monet-gnome"
 BACKGROUND_DIR = "/usr/share/backgrounds/monet-gnome"
+KNOWN_ICON_THEMES = ("MonetMaterialSymbols", "MonetAccentFolders")
+ICON_ARCHIVE = "icon-theme.tar.gz"
+
+
+def system_icon_dir(theme_name: str) -> str:
+    return f"/usr/local/share/icons/{theme_name}"
 GENERATE_CONFIG = "/usr/share/gdm/generate-config"
 HELPER_PATH = "/usr/local/libexec/monet-gnome-gdm-helper"
 SPOOL_DIR = "/var/lib/monet-gnome-gdm"
@@ -47,6 +55,10 @@ SERVICE_UNIT = "monet-gnome-gdm.service"
 
 MAX_CSS_BYTES = 8 * 1024 * 1024
 MAX_WALLPAPER_BYTES = 64 * 1024 * 1024
+MAX_ICON_ARCHIVE_BYTES = 16 * 1024 * 1024
+MAX_ICON_FILES = 2000
+MAX_ICON_FILE_BYTES = 1024 * 1024
+MAX_ICON_TOTAL_BYTES = 32 * 1024 * 1024
 WALLPAPER_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp", ".gif")
 
 EXTENSION_JS = """\
@@ -269,6 +281,156 @@ def _read_wallpaper(
     return name, _read_regular(directory / name, MAX_WALLPAPER_BYTES)
 
 
+def _read_icon_archive(
+    directory: Path, request: dict[str, Any]
+) -> tuple[str | None, bytes | None]:
+    raw_name = request.get("icons")
+    if not raw_name:
+        return None, None
+    name = _clean_name(raw_name, what="icon archive")
+    if name != ICON_ARCHIVE:
+        raise ValueError("unsupported icon archive name")
+    return name, _read_regular(directory / name, MAX_ICON_ARCHIVE_BYTES)
+
+
+def _greeter_css(css: bytes, wallpaper_uri: str | None) -> bytes:
+    """Append the login-screen background rule to the system stylesheet.
+
+    In greeter mode GNOME Shell creates no desktop background actors and
+    ignores ``org.gnome.desktop.background``; the visible backdrop is the
+    ``#lockDialogGroup`` widget painted from the theme stylesheet.  The
+    dconf picture URI is kept as well (other greeters and the lock screen
+    fallback can still use it), but this rule is what makes the tinted
+    wallpaper actually appear on the GDM login screen.  The rule lives
+    only in the helper-installed system stylesheet, so the per-user lock
+    screen (which loads the user copy) is unaffected.
+    """
+    if not wallpaper_uri or "'" in wallpaper_uri or '"' in wallpaper_uri:
+        return css
+    text = css.decode("utf-8", errors="replace")
+    if not text.endswith("\n"):
+        text += "\n"
+    text += (
+        "\n/* Monet GNOME login-screen background. */\n"
+        "#lockDialogGroup {\n"
+        f'  background-image: url("{wallpaper_uri}");\n'
+        "  background-size: cover;\n"
+        "  background-position: center;\n"
+        "}\n"
+        ".login-dialog {\n"
+        "  background: transparent;\n"
+        "}\n"
+    )
+    return text.encode("utf-8")
+
+
+def _refresh_icon_cache(theme_dir: Path) -> str:
+    executable = shutil.which("gtk-update-icon-cache")
+    if not executable:
+        return ""
+    try:
+        result = subprocess.run(
+            [executable, "-f", "-t", str(theme_dir)],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return "" if result.returncode == 0 else "gtk-update-icon-cache failed"
+
+
+def _safe_icon_members(archive: tarfile.TarFile) -> list[tarfile.TarInfo]:
+    members = archive.getmembers()
+    if not members or len(members) > MAX_ICON_FILES:
+        raise ValueError("icon archive has an unsupported number of files")
+    total = 0
+    for member in members:
+        name = member.name
+        if name.startswith("/") or name.startswith("\\") or ".." in Path(name).parts:
+            raise ValueError("icon archive contains an unsafe path")
+        if member.issym() or member.islnk() or member.isdev():
+            raise ValueError("icon archive contains a link or device entry")
+        if member.isfile():
+            if member.size > MAX_ICON_FILE_BYTES:
+                raise ValueError("icon archive contains an oversized file")
+            total += member.size
+            if total > MAX_ICON_TOTAL_BYTES:
+                raise ValueError("icon archive is too large when unpacked")
+        elif not member.isdir():
+            raise ValueError("icon archive contains an unsupported entry")
+    return members
+
+
+def _install_system_icons(root: Path, archive_bytes: bytes, theme_name: str) -> None:
+    """Install a Monet icon theme where the greeter user can find it.
+
+    The greeter runs as its own user with no access to the login user's
+    ``~/.local/share/icons``, so a user-local icon theme named in greeter
+    dconf silently falls back to the default.  ``/usr/local/share/icons``
+    is on the greeter's default icon search path on every distro.
+    """
+    if theme_name not in KNOWN_ICON_THEMES:
+        raise ValueError("unsupported system icon theme name")
+    target = _p(root, system_icon_dir(theme_name))
+    parent = target.parent
+    parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with tarfile.open(fileobj=io.BytesIO(archive_bytes), mode="r:gz") as archive:
+            members = _safe_icon_members(archive)
+            if "index.theme" not in {member.name for member in members if member.isfile()}:
+                raise ValueError("icon archive has no index.theme")
+            staging = Path(tempfile.mkdtemp(prefix=".monet-icons.", dir=str(parent)))
+            try:
+                for member in members:
+                    destination = staging / member.name
+                    if member.isdir():
+                        destination.mkdir(parents=True, exist_ok=True)
+                        os.chmod(destination, 0o755)
+                    else:
+                        destination.parent.mkdir(parents=True, exist_ok=True)
+                        extracted = archive.extractfile(member)
+                        if extracted is None:
+                            raise ValueError("icon archive entry cannot be read")
+                        _atomic_write(destination, extracted.read(), 0o644)
+                if target.is_symlink() or target.is_file():
+                    target.unlink()
+                elif target.is_dir():
+                    shutil.rmtree(target)
+                os.replace(staging, target)
+                os.chmod(target, 0o755)
+            finally:
+                shutil.rmtree(staging, ignore_errors=True)
+    except (tarfile.TarError, OSError, EOFError, ValueError) as error:
+        raise ValueError(f"could not install system icon theme: {error}") from error
+    # Only one Monet icon theme can be active; drop stale copies of the other.
+    for other in KNOWN_ICON_THEMES:
+        if other != theme_name:
+            stale = _p(root, system_icon_dir(other))
+            if stale.is_symlink() or stale.is_file():
+                stale.unlink()
+            elif stale.is_dir():
+                shutil.rmtree(stale, ignore_errors=True)
+    _refresh_icon_cache(target)
+
+
+def _remove_system_icons(root: Path) -> None:
+    for theme_name in KNOWN_ICON_THEMES:
+        target = _p(root, system_icon_dir(theme_name))
+        if target.is_symlink() or target.is_file():
+            target.unlink()
+        elif target.is_dir():
+            shutil.rmtree(target, ignore_errors=True)
+
+
+def _request_icon_theme(request: dict[str, Any]) -> str:
+    theme = request.get("icon_theme")
+    if theme in KNOWN_ICON_THEMES:
+        return str(theme)
+    return "MonetAccentFolders"
+
+
 # ---------------------------------------------------------------------------
 # GDM / GNOME Shell assets
 
@@ -314,10 +476,6 @@ def extension_metadata() -> dict[str, Any]:
 def _install_theme(
     root: Path, css: bytes, wallpaper_name: str | None, wallpaper: bytes | None
 ) -> str | None:
-    css_path = _p(root, THEME_CSS)
-    css_path.parent.mkdir(parents=True, exist_ok=True)
-    _atomic_write(css_path, css, 0o644)
-
     extension_dir = _p(root, EXTENSION_DIR)
     if extension_dir.is_symlink() or extension_dir.is_file():
         extension_dir.unlink()
@@ -364,6 +522,12 @@ def _install_theme(
                     if (background_dir / safe_name).is_file():
                         wallpaper_uri = candidate
                         break
+
+    # The stylesheet is written last so the greeter background rule can
+    # reference the wallpaper that is actually installed.
+    css_path = _p(root, THEME_CSS)
+    css_path.parent.mkdir(parents=True, exist_ok=True)
+    _atomic_write(css_path, _greeter_css(css, wallpaper_uri), 0o644)
     return wallpaper_uri
 
 
@@ -520,17 +684,30 @@ def apply_from(
     request_id = str(request.get("id") or "")
     css_name, css = _read_css(staging, request)
     wallpaper_name, wallpaper = _read_wallpaper(staging, request)
+    icon_name, icon_archive = _read_icon_archive(staging, request)
 
-    wallpaper_uri = _install_theme(root, css, wallpaper_name, wallpaper)
-    _write_dconf(root, wallpaper_uri, _clean_interface(request.get("interface")))
     warnings: list[str] = []
+    wallpaper_uri = _install_theme(root, css, wallpaper_name, wallpaper)
+    if icon_archive is not None:
+        try:
+            _install_system_icons(root, icon_archive, _request_icon_theme(request))
+        except ValueError as error:
+            warnings.append(str(error))
+            icon_name = None
+    else:
+        _remove_system_icons(root)
+    _write_dconf(root, wallpaper_uri, _clean_interface(request.get("interface")))
     refresh_warning = _refresh_gdm_config(root)
     if refresh_warning:
         warnings.append(refresh_warning)
 
     auto_sync = False
     if install_service:
-        names = [css_name] + ([wallpaper_name] if wallpaper_name else [])
+        names = (
+            [css_name]
+            + ([wallpaper_name] if wallpaper_name else [])
+            + ([icon_name] if icon_name else [])
+        )
         _populate_spool(root, staging, request, uid, gid, names)
         auto_sync, service_warnings = _install_service(root)
         warnings.extend(service_warnings)
@@ -541,6 +718,7 @@ def apply_from(
         "id": request_id,
         "mode": str(request.get("mode") or ""),
         "auto_sync": auto_sync,
+        "icons": icon_name or "",
         "warnings": warnings,
     }
     if auto_sync:
@@ -578,9 +756,17 @@ def sync_spool(*, root: Path = Path("/")) -> dict[str, Any]:
     try:
         _, css = _read_css(spool, request)
         wallpaper_name, wallpaper = _read_wallpaper(spool, request)
-        wallpaper_uri = _install_theme(root, css, wallpaper_name, wallpaper)
-        _write_dconf(root, wallpaper_uri, _clean_interface(request.get("interface")))
+        _, icon_archive = _read_icon_archive(spool, request)
         warnings: list[str] = []
+        wallpaper_uri = _install_theme(root, css, wallpaper_name, wallpaper)
+        if icon_archive is not None:
+            try:
+                _install_system_icons(root, icon_archive, _request_icon_theme(request))
+            except ValueError as error:
+                warnings.append(str(error))
+        else:
+            _remove_system_icons(root)
+        _write_dconf(root, wallpaper_uri, _clean_interface(request.get("interface")))
         refresh_warning = _refresh_gdm_config(root)
         if refresh_warning:
             warnings.append(refresh_warning)
@@ -630,6 +816,8 @@ def remove_all(*, root: Path = Path("/"), from_sync: bool = False) -> dict[str, 
             path.unlink()
         elif path.is_dir():
             shutil.rmtree(path)
+
+    _remove_system_icons(root)
 
     refresh_warning = _refresh_gdm_config(root)
     if refresh_warning:
