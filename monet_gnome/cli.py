@@ -16,10 +16,9 @@ from .config import Config, load_config, save_config
 from .engine import INTERFACE_SCHEMA, Engine, gnome_wallpaper, resolve_mode
 from .matugen import MatugenEngine
 from .palette import SCHEMES, SCHEME_KEYS, Palette
-from .paths import APP_ID, APP_NAME, VERSION
+from .paths import APP_NAME, VERSION
 from .watcher import log, run_daemon
 
-_HEX = "#[0-9a-fA-F]{6}"
 _BOOL_LITERALS = {
     "1": True,
     "true": True,
