@@ -14,12 +14,11 @@ from .paths import VERSION
 from .backends import BACKENDS, ApplyContext, BackendReport
 from .config import Config, load_config, save_config
 from .matugen import MatugenEngine, MatugenError
-from .palette import Palette, PaletteError, build_builtin_palette, source_colors_from_clusters
+from .palette import Palette, PaletteError, build_builtin_palette, resolve_smart_scheme, source_colors_from_clusters
 from .state import State
 
 INTERFACE_SCHEMA = "org.gnome.desktop.interface"
 BACKGROUND_SCHEMA = "org.gnome.desktop.background"
-SCREENSAVER_SCHEMA = "org.gnome.desktop.screensaver"
 
 
 def detect_system_mode() -> str:
@@ -159,6 +158,8 @@ class Engine:
         engine_choice = engine or config.engine
         seed = seed if seed is not None else config.seed
         seed = seed.strip().lower() if seed and seed.strip().lower() != "auto" else "auto"
+        if scheme == "smart" and seed != "auto":
+            scheme = resolve_smart_scheme(seed)
         index = config.source_index if source_index is None else source_index
         index = max(0, int(index))
 
@@ -192,6 +193,8 @@ class Engine:
                 except MatugenError:
                     source_list = []
                 chosen_index = min(index, max(0, len(source_list) - 1)) if source_list else 0
+                if scheme == "smart" and source_list:
+                    scheme = resolve_smart_scheme(source_list[chosen_index])
                 return matugen.generate(
                     wallpaper=wallpaper_path,
                     scheme=scheme,
@@ -207,7 +210,7 @@ class Engine:
 
         # Built-in OKLCH engine.
         if seed != "auto":
-            return build_builtin_palette(seed, scheme, [seed], 0)
+            return build_builtin_palette(seed, scheme, [seed], 0, contrast=config.contrast)
 
         wallpaper_path = wallpaper or self._wallpaper_for(config, mode)
         if wallpaper_path is None:
@@ -219,7 +222,11 @@ class Engine:
         source_list = source_colors_from_clusters(clusters, 5)
         chosen_index = min(index, max(0, len(source_list) - 1)) if source_list else 0
         seed_hex = source_list[chosen_index] if source_list else "#6750a4"
-        return build_builtin_palette(seed_hex, scheme, source_list, chosen_index)
+        if scheme == "smart":
+            scheme = resolve_smart_scheme(seed_hex)
+        return build_builtin_palette(
+            seed_hex, scheme, source_list, chosen_index, contrast=config.contrast
+        )
 
     def source_colors(self, config: Config, mode: str | None = None) -> list[str]:
         """List candidate wallpaper colors using whichever engine is available."""
