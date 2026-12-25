@@ -127,24 +127,22 @@ def _mode_css(palette: Palette, mode: str) -> list[str]:
     roles = palette.roles(mode)
     prefix = f".mp-{mode}"
     lines = [
-        f"{prefix}-canvas {{ background-color: {roles['surface']}; border-radius: 11px; border: 1px solid {roles['outline_variant']}; }}",
-        f"{prefix}-chrome {{ background-color: {roles['surface_container']}; border-radius: 10px 10px 0 0; padding: 5px 8px; }}",
+        f"{prefix}-canvas {{ background-color: {roles['surface']}; border-radius: 12px; border: 1px solid {roles['outline_variant']}; }}",
+        f"{prefix}-chrome {{ background-color: {roles['surface_container']}; border-radius: 11px 11px 0 0; padding: 5px 8px; }}",
         f"{prefix}-chrome-title {{ color: {roles['on_surface_variant']}; font-size: 8px; font-weight: 600; }}",
-        f"{prefix}-dot {{ background-color: {roles['primary']}; border-radius: 99px; min-width: 7px; min-height: 7px; }}",
-        f"{prefix}-dot2 {{ background-color: {roles['secondary']}; border-radius: 99px; min-width: 7px; min-height: 7px; }}",
-        f"{prefix}-dot3 {{ background-color: {roles['tertiary']}; border-radius: 99px; min-width: 7px; min-height: 7px; }}",
-        f"{prefix}-sidebar {{ background-color: {roles['surface_container_low']}; border-radius: 0 0 0 10px; padding: 9px 7px; }}",
-        f"{prefix}-side-item {{ background-color: {roles['on_surface_variant']}; opacity: 0.32; border-radius: 99px; min-height: 4px; min-width: 28px; }}",
-        f"{prefix}-side-item-active {{ background-color: {roles['primary']}; border-radius: 99px; min-height: 4px; min-width: 36px; }}",
+        f"{prefix}-close-button {{ background-color: alpha({roles['on_surface']}, 0.10); background-image: none; border: none; box-shadow: none; border-radius: 99px; padding: 0; min-width: 18px; min-height: 18px; color: {roles['on_surface_variant']}; }}",
+        f"{prefix}-sidebar {{ background-color: {roles['surface_container_low']}; border-radius: 0 0 0 11px; padding: 9px 7px; }}",
+        f"{prefix}-side-item {{ background-color: {roles['on_surface_variant']}; opacity: 0.32; border-radius: 6px; min-height: 4px; min-width: 28px; }}",
+        f"{prefix}-side-item-active {{ background-color: {roles['primary_container']}; border-radius: 6px; min-height: 4px; min-width: 36px; }}",
         f"{prefix}-main {{ background-color: {roles['surface']}; border-radius: 0 0 10px 0; padding: 10px; }}",
         f"{prefix}-heading {{ color: {roles['on_surface']}; font-weight: 700; font-size: 11px; }}",
         f"{prefix}-subtext {{ color: {roles['on_surface_variant']}; font-size: 8px; }}",
         f"{prefix}-card {{ background-color: {roles['surface_container_high']}; border-radius: 8px; padding: 8px; }}",
         f"{prefix}-card-title {{ color: {roles['on_surface']}; font-weight: 600; font-size: 9px; }}",
         f"{prefix}-card-line {{ background-color: {roles['on_surface_variant']}; opacity: 0.30; border-radius: 99px; min-height: 4px; }}",
-        f"{prefix}-primary-button {{ background-color: {roles['primary']}; color: {roles['on_primary']}; border-radius: 99px; padding: 3px 11px; font-size: 9px; font-weight: 700; }}",
-        f"{prefix}-tonal-button {{ background-color: {roles['secondary_container']}; color: {roles['on_secondary_container']}; border-radius: 99px; padding: 3px 11px; font-size: 9px; font-weight: 600; }}",
-        f"{prefix}-icon-button {{ background-color: {roles['tertiary_container']}; border-radius: 99px; min-width: 20px; min-height: 20px; }}",
+        f"{prefix}-primary-button {{ background-color: {roles['primary']}; color: {roles['on_primary']}; border-radius: 7px; padding: 3px 11px; font-size: 9px; font-weight: 700; }}",
+        f"{prefix}-tonal-button {{ background-color: {roles['secondary_container']}; color: {roles['on_secondary_container']}; border-radius: 7px; padding: 3px 11px; font-size: 9px; font-weight: 600; }}",
+        f"{prefix}-icon-button {{ background-color: {roles['tertiary_container']}; border-radius: 7px; min-width: 20px; min-height: 20px; }}",
     ]
     return lines
 
