@@ -181,8 +181,26 @@ class MatugenEngine:
 
         result = self._run(arguments)
         if result.returncode != 0:
+            if not seed and wallpaper:
+                # matugen's image decoding panics on some wallpapers/distros
+                # (observed on Fedora live sessions); retry from the seed
+                # color we extract ourselves instead of giving up.
+                try:
+                    extracted = self.source_colors(wallpaper)
+                except MatugenError:
+                    extracted = []
+                if extracted:
+                    index = max(0, min(int(source_index), len(extracted) - 1))
+                    return self.generate(
+                        seed=extracted[index],
+                        scheme=scheme,
+                        mode=mode,
+                        contrast=contrast,
+                        source_colors=extracted,
+                    )
             message = _clean(result.stderr) or _clean(result.stdout)
-            raise MatugenError(message.splitlines()[-1] if message else "matugen failed")
+            lines = [line for line in message.splitlines() if line.strip()]
+            raise MatugenError(" | ".join(lines[-3:]) if lines else "matugen failed")
 
         stdout = _clean(result.stdout)
         try:
