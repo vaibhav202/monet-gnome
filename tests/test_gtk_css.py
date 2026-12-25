@@ -137,6 +137,12 @@ class GtkCssTests(unittest.TestCase):
         self.assertIn(".linked:not(.vertical) > button:dir(ltr):not(:first-child)", modern)
         self.assertIn(".linked:not(.vertical) > button:dir(ltr):not(:last-child)", modern)
         self.assertIn(".linked.vertical > button:not(:first-child)", modern)
+        # Window-manager gradient stops and hardcoded-Adwaita overrides.
+        self.assertIn("@define-color wm_bg_b", modern)
+        self.assertIn("headerbar button {", modern)
+        self.assertIn("check:checked, radio:checked", modern)
+        self.assertIn("*:link {", modern)
+        self.assertIn("scrollbar slider {", modern)
         linked_at = modern.index(".linked:not(.vertical) > button:dir(ltr):not(:first-child)")
         self.assertLess(modern.index("button.titlebutton:not(.appmenu) {"), linked_at)
         # Inactive header-bar tabs are transparent, like stock themes;
