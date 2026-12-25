@@ -16,3 +16,6 @@ dist/
 *.swp
 *~
 .DS_Store
+
+# Local test screenshots (maintainer's distro testing notes)
+issue-screenshots/
