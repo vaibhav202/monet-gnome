@@ -9,11 +9,14 @@ from __future__ import annotations
 
 import ctypes.util
 import glob
+import hashlib
+import io
 import json
 import os
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import uuid
@@ -21,7 +24,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import apps, colors, firefox, gdm_helper, gsettings, gtk_css, material_icons, paths, ptyxis, shell_extension, shell_theme, vscode, zed
+from . import apps, colors, firefox, folder_icons, gdm_helper, gsettings, gtk_css, paths, ptyxis, shell_extension, shell_theme, vscode, zed
 from .config import Config
 from .palette import Palette
 from .state import State
@@ -186,15 +189,56 @@ def _theme_exists(name: str) -> bool:
     return False
 
 
-def choose_gtk3_theme(current: str, mode: str) -> str:
-    """Pick the light/dark variant of whatever GTK3 theme is active.
+ADW_GTK3_THEMES = ("adw-gtk3", "adw-gtk3-dark")
 
-    No third-party theme is required: Adwaita and Adwaita-dark are always
-    present with GTK3, and adw-gtk3 or any other paired theme is used when it
-    happens to be installed.
+
+def _bundled_gtk3_theme_dir() -> Path:
+    return Path(__file__).resolve().parent.parent / "data" / "themes"
+
+
+def _bundled_gtk3_available(name: str) -> bool:
+    return (_bundled_gtk3_theme_dir() / name / "gtk-3.0" / "gtk.css").is_file()
+
+
+def _install_bundled_gtk3_themes() -> None:
+    """Install the vendored adw-gtk3 base themes into the user's theme dir.
+
+    Stock Adwaita's GTK3 widgets are too crude for Monet's modern layer
+    (oversized switches, square corners), so the practical base is the
+    upstream adw-gtk3 theme, bundled under ``data/themes`` (LGPL-2.1, see
+    ``data/themes/LICENSE-adw-gtk3``).  Only the per-user
+    ``<data>/themes/adw-gtk3*`` copies are managed; a system-wide adw-gtk3
+    install is left untouched and simply also matches ``_theme_exists``.
+    """
+    source_root = _bundled_gtk3_theme_dir()
+    for name in ADW_GTK3_THEMES:
+        source = source_root / name
+        if not (source / "gtk-3.0" / "gtk.css").is_file():
+            continue
+        target = paths.DATA_HOME / "themes" / name
+        shutil.copytree(source, target, dirs_exist_ok=True)
+
+
+def choose_gtk3_theme(current: str, mode: str) -> str:
+    """Pick the GTK3 theme Monet should layer onto.
+
+    The Adwaita family (stock Adwaita or adw-gtk3) canonicalizes to the
+    bundled adw-gtk3 base for the mode — stock Adwaita's GTK3 widgets are
+    too crude for Monet's modern layer, and the bundle means no separate
+    theme install is needed.  Without the bundle it falls back to stock
+    Adwaita.  Any other theme family the user picked keeps its own
+    light/dark pairing.
     """
     current = current or "Adwaita"
     lower = current.lower()
+    if lower in ("adwaita", "adwaita-dark", "adw-gtk3", "adw-gtk3-dark"):
+        if mode == "dark":
+            if _theme_exists("adw-gtk3-dark") or _bundled_gtk3_available("adw-gtk3-dark"):
+                return "adw-gtk3-dark"
+            return "Adwaita-dark" if _theme_exists("Adwaita-dark") else current
+        if _theme_exists("adw-gtk3") or _bundled_gtk3_available("adw-gtk3"):
+            return "adw-gtk3"
+        return "Adwaita" if _theme_exists("Adwaita") else current
     if mode == "dark":
         if lower.endswith("-dark"):
             return current if _theme_exists(current) else "Adwaita-dark"
@@ -249,6 +293,7 @@ class Gtk3Backend(Backend):
         chosen = choose_gtk3_theme(current, context.mode)
 
         if not context.dry_run:
+            _install_bundled_gtk3_themes()
             for path in gtk_css.gtk3_targets():
                 gtk_css.upsert_css_block(path, body)
             context.state.remember_original("gtk-theme", current)
@@ -1013,42 +1058,50 @@ class ShellBackend(Backend):
 
 
 # ---------------------------------------------------------------------------
-# Material Symbols icons (symbolic-only icon theme)
+# Accent-colored default folder icons
 
 
-class MaterialIconsBackend(Backend):
-    key = "material-icons"
-    title = "Material Symbols icons"
+class AccentFoldersBackend(Backend):
+    key = "accent-folders"
+    title = "Accent folders"
 
     def available(self) -> tuple[bool, str]:
-        return material_icons.available()
+        return folder_icons.available()
 
     def apply(self, context: ApplyContext) -> BackendReport:
-        if not context.config.material_icons:
-            if not material_icons.has_state(context.state):
+        if not context.config.accent_folders:
+            if not folder_icons.has_state(context.state):
                 return BackendReport(self.key, self.title, "skipped", "Disabled in settings")
-            detail, warnings = self.reset(context.state, dry_run=context.dry_run)
+            report = self.reset(context.state, dry_run=context.dry_run)
             return BackendReport(
                 self.key,
                 self.title,
                 "skipped",
-                f"Disabled in settings · {detail}",
-                warnings,
+                f"Disabled in settings · {report.detail}",
+                report.warnings,
             )
         available, unavailable_detail = self.available()
         if not available:
             return BackendReport(self.key, self.title, "unavailable", unavailable_detail)
         if context.dry_run:
             return BackendReport(
-                self.key, self.title, "applied", "MonetMaterialSymbols (dry run)"
+                self.key, self.title, "applied", "MonetAccentFolders (dry run)"
             )
-        warnings = material_icons.apply_theme(context.state)
+        accent = (
+            ThemeDocument.from_palette(context.palette).mode(context.mode).ui["accent"]
+        )
+        try:
+            warnings = folder_icons.apply_theme(context.state, accent_hex=accent)
+        except OSError:
+            # The daemon may be applying concurrently (its watcher echoes
+            # settings changes); one retry settles the race.
+            warnings = folder_icons.apply_theme(context.state, accent_hex=accent)
         context.state.save()
         return BackendReport(
             self.key,
             self.title,
             "applied",
-            "MonetMaterialSymbols · rounded symbolic icons",
+            "MonetAccentFolders · default folders in your accent color",
             warnings,
         )
 
@@ -1060,7 +1113,7 @@ class MaterialIconsBackend(Backend):
                 "applied",
                 "Would restore your previous icon theme",
             )
-        warnings = material_icons.remove_theme(state)
+        warnings = folder_icons.remove_theme(state)
         state.save()
         return BackendReport(
             self.key,
@@ -1073,7 +1126,7 @@ class MaterialIconsBackend(Backend):
 
 # GDM login screen (system-wide stylesheet + GDM dconf via helper)
 
-GDM_SYNC_TIMEOUT = 10.0
+GDM_SYNC_TIMEOUT = 30.0
 GDM_HELPER_TIMEOUT = 300.0
 
 
@@ -1234,8 +1287,17 @@ def _can_decode_image(path: Path) -> bool:
         return False
 
 
-def _tinted_wallpaper_bytes(path: Path, accent_hex: str) -> bytes | None:
-    """Wallpaper blended 80% toward the Monet accent (PNG, max 1920px wide)."""
+def _tinted_wallpaper_bytes(
+    path: Path, accent_hex: str, backdrop_hex: str | None = None
+) -> bytes | None:
+    """Wallpaper blended toward the Monet accent (PNG, max 1920px wide).
+
+    The accent blend alone can leave the greeter backdrop too light (or
+    too dark) for its text when the accent is a pale color.  When a
+    backdrop (the mode's surface color) is given, the result is blended
+    a further 45% toward it, keeping clock/logo/user text readable
+    regardless of the wallpaper's own brightness.
+    """
     try:
         import gi
 
@@ -1255,10 +1317,20 @@ def _tinted_wallpaper_bytes(path: Path, accent_hex: str) -> bytes | None:
         if channels < 3 or width < 2 or height < 2:
             return None
         accent_r, accent_g, accent_b = colors.hex_to_rgb(accent_hex)
-        tables = [
-            bytes(round(0.8 * accent + 0.2 * value) for value in range(256))
-            for accent in (accent_r, accent_g, accent_b)
-        ]
+        if backdrop_hex:
+            backdrop = colors.hex_to_rgb(backdrop_hex)
+            tables = [
+                bytes(
+                    round(0.44 * accent + 0.11 * value + 0.45 * back)
+                    for value in range(256)
+                )
+                for accent, back in zip((accent_r, accent_g, accent_b), backdrop)
+            ]
+        else:
+            tables = [
+                bytes(round(0.8 * accent + 0.2 * value) for value in range(256))
+                for accent in (accent_r, accent_g, accent_b)
+            ]
         rowstride = pixbuf.get_rowstride()
         pixels = bytearray(pixbuf.get_pixels())
         row_length = width * channels
@@ -1287,12 +1359,35 @@ def _tinted_wallpaper_bytes(path: Path, accent_hex: str) -> bytes | None:
         return None
 
 
+def _icon_theme_archive(theme_dir: Path) -> bytes | None:
+    """Tarball of an installed Monet icon theme for the GDM helper.
+
+    The greeter cannot see the per-user icon directory, so the root helper
+    installs this copy system-wide whenever Monet's theme is the selected
+    icon theme.  Built from the already-installed theme so the greeter
+    matches the session exactly.
+    """
+    if not (theme_dir / folder_icons.INDEX_NAME).is_file():
+        return None
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+        for path in sorted(theme_dir.rglob("*")):
+            if path.is_file() and not path.is_symlink():
+                archive.add(path, arcname=str(path.relative_to(theme_dir)))
+    data = buffer.getvalue()
+    if len(data) > gdm_helper.MAX_ICON_ARCHIVE_BYTES:
+        return None
+    return data
+
+
 def _stage_gdm_apply(
     css: str,
     mode: str,
     wallpaper_path: Path | None,
     request_id: str,
     accent: str | None = None,
+    backdrop: str | None = None,
+    with_folder_icons: bool = False,
 ) -> tuple[Path, dict[str, Any], list[str]]:
     warnings: list[str] = []
     staging = Path(tempfile.mkdtemp(prefix="monet-gnome-gdm-"))
@@ -1303,7 +1398,11 @@ def _stage_gdm_apply(
 
     wallpaper_name: str | None = None
     if wallpaper_path is not None:
-        tinted = _tinted_wallpaper_bytes(wallpaper_path, accent) if accent else None
+        tinted = (
+            _tinted_wallpaper_bytes(wallpaper_path, accent, backdrop)
+            if accent
+            else None
+        )
         if tinted is not None and len(tinted) <= gdm_helper.MAX_WALLPAPER_BYTES:
             wallpaper_name = "wallpaper.png"
             (staging / wallpaper_name).write_bytes(tinted)
@@ -1347,14 +1446,45 @@ def _stage_gdm_apply(
         if value:
             interface[key] = value
 
+    icon_name: str | None = None
+    icon_theme: str | None = None
+    if with_folder_icons and interface.get("icon-theme") == folder_icons.THEME_NAME:
+        archive = _icon_theme_archive(folder_icons.theme_dir())
+        if archive is not None:
+            icon_name = gdm_helper.ICON_ARCHIVE
+            icon_theme = folder_icons.THEME_NAME
+            (staging / icon_name).write_bytes(archive)
+            os.chmod(staging / icon_name, 0o600)
+        else:
+            warnings.append(
+                "Accent folder theme could not be packaged for the login screen"
+            )
+
     request = {
         "action": "apply",
         "id": request_id,
         "mode": mode,
         "css": css_name,
         "wallpaper": wallpaper_name,
+        "icons": icon_name,
+        "icon_theme": icon_theme,
         "interface": interface,
     }
+    # The request id is a content hash, not random: the GUI apply and the
+    # background daemon often apply the same theme concurrently (the
+    # daemon's watcher reacts to the icon-theme change mid-apply), and
+    # identical content must confirm every waiter instead of the first
+    # spool write being superseded by the second with a different id.
+    digest = hashlib.sha256()
+    digest.update(css.encode("utf-8"))
+    digest.update(mode.encode("utf-8"))
+    digest.update(json.dumps(interface, sort_keys=True).encode("utf-8"))
+    for staged_name in (wallpaper_name, icon_name):
+        if staged_name:
+            digest.update(staged_name.encode("utf-8"))
+            digest.update((staging / staged_name).read_bytes())
+    request["id"] = digest.hexdigest()[:12]
+
     (staging / gdm_helper.REQUEST_FILE).write_text(
         json.dumps(request, sort_keys=True) + "\n", encoding="utf-8"
     )
@@ -1367,6 +1497,8 @@ def _write_spool_apply(staging: Path, request: dict[str, Any]) -> None:
     names: list[str] = [request["css"]]
     if request.get("wallpaper"):
         names.append(request["wallpaper"])
+    if request.get("icons"):
+        names.append(request["icons"])
     for name in names:
         atomic_write(spool / name, (staging / name).read_bytes(), mode=0o600)
     # The request file is written last so the path unit sees a complete update.
@@ -1526,12 +1658,20 @@ class GdmBackend(Backend):
             )
 
         request_id = uuid.uuid4().hex[:12]
-        accent = (
-            ThemeDocument.from_palette(context.palette).mode(context.mode).ui["accent"]
-        )
+        mode_ui = ThemeDocument.from_palette(context.palette).mode(context.mode).ui
+        backdrop = mode_ui["surface_dim"] if context.mode == "dark" else mode_ui["surface"]
         staging, request, warnings = _stage_gdm_apply(
-            stylesheet, context.mode, wallpaper, request_id, accent=accent
+            stylesheet,
+            context.mode,
+            wallpaper,
+            request_id,
+            accent=mode_ui["accent"],
+            backdrop=backdrop,
+            with_folder_icons=context.config.accent_folders,
         )
+        # Staging replaces the random id with a content hash (see there);
+        # wait for the confirmation under that id.
+        request_id = request["id"]
         try:
             if _gdm_auto_sync_ready() and not _gdm_helper_stale():
                 try:
@@ -1583,11 +1723,12 @@ class GdmBackend(Backend):
             if request.get("wallpaper")
             else "login background unchanged"
         )
+        icons = " · accent folders synced" if request.get("icons") else ""
         return BackendReport(
             self.key,
             self.title,
             "applied",
-            f"{shell_theme.SHELL_THEME_NAME} · {context.mode} · {background}",
+            f"{shell_theme.SHELL_THEME_NAME} · {context.mode} · {background}{icons}",
             warnings,
         )
 
@@ -1679,7 +1820,7 @@ BACKENDS: tuple[Backend, ...] = (
     QtBackend(),
     FlatpakBackend(),
     ShellBackend(),
-    MaterialIconsBackend(),
+    AccentFoldersBackend(),
     GdmBackend(),
     AccentBackend(),
 )
