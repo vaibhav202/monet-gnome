@@ -32,9 +32,9 @@ your original look.
   by Monet's own tiny per-user Shell extension, which stays active on both the
   desktop and the lock screen. Optional GDM login-screen theming uses a
   separate root-owned extension enabled only in GDM's greeter session.
-- **Self-contained GTK3 theming**: Monet generates and serves its own GTK3 CSS
-  layer on stock Adwaita (or on whatever GTK3 theme you already use). No
-  `adw-gtk3` dependency.
+- **Self-contained GTK3 theming**: Monet bundles the `adw-gtk3` theme
+  (LGPL-2.1) as its GTK3 base and layers its own generated colors on top —
+  no separate GTK3 theme install needed.
 - **Generated GNOME Shell theme**: recolors the Shell stylesheet installed on
   your system at apply time — panel, overview, dash, OSDs, dialogs and lock
   screen — without copying or redistributing GNOME's CSS.
@@ -58,8 +58,9 @@ your original look.
 - ↩️ **Fully reversible** — reset removes only Monet's changes and restores your
   original look. Your own CSS and settings are preserved throughout, and
   edits save as you go.
-- 🔣 **Material Symbols icons (optional)** — Google's rounded symbolic icons
-  for the panel, buttons and menus, with app logos untouched.
+- 🗂️ **Accent-colored folders** — the default GNOME folder icons tinted
+  with your palette's accent instead of blue; every other icon keeps
+  following your chosen icon theme.
 - 🪶 **Works out of the box** — a built-in color engine needs no downloads;
   the optional [matugen](https://github.com/InioX/matugen) engine is fetched
   for you at install time.
@@ -72,8 +73,8 @@ your original look.
 - **Python 3.10+** with PyGObject, **GTK 4.10+** and **libadwaita 1.5+**.
   (Developed and tested on GNOME 48 / GTK 4.18 / libadwaita 1.7; the GNOME
   accent backend needs GNOME 47+ and is skipped gracefully on older versions.)
-- **GTK3 runtime** for the GTK3 backend (`libgtk-3.so.0`). Stock Adwaita is
-  enough; `adw-gtk3` is *not* required.
+- **GTK3 runtime** for the GTK3 backend (`libgtk-3.so.0`). The `adw-gtk3`
+  base theme is bundled with Monet; nothing extra to install.
 - **GNOME Shell theming**: the system Shell stylesheet
   (`/usr/share/gnome-shell/gnome-shell-theme.gresource`, shipped with GNOME
   Shell). Monet installs its own tiny per-user Shell extension and enables it
@@ -159,7 +160,10 @@ and continues with the built-in engine; a checksum mismatch aborts the install.
 
 Finally it enables and starts `monet-gnome.service` for your user session. The
 daemon applies your settings on startup, so the desktop is themed right away
-when automatic re-theming is on (the default). Check it with:
+when automatic re-theming is on (the default). If GNOME's *User Themes*
+extension is missing, the installer offers to install it via `pkexec`
+(package `gnome-shell-extensions`); Monet selects its own theme automatically
+on first apply either way. Check it with:
 
 ```bash
 systemctl --user status monet-gnome.service
@@ -304,23 +308,27 @@ window is open, a small background watcher waits until the last window closes
 and then quits the idle process. Other GTK apps exit with their last window
 and reload automatically on next launch.
 
-### GTK3 (no adw-gtk3 needed)
+### GTK3 (bundled adw-gtk3 base)
 
 Monet renders its own GTK3 CSS layer and inserts the same marked block into
 `~/.config/gtk-3.0/gtk.css` and `~/.config/gtk-3.0/gtk-dark.css`. It defines
 both the modern GNOME names and the legacy GTK3 names (`theme_bg_color`,
 `theme_fg_color`, `theme_base_color`, `theme_selected_bg_color`, …) so apps
-work on stock Adwaita or any theme you already use. With **Modern GTK3
+work on the bundled adw-gtk3 base or any theme you already use. With **Modern GTK3
 tweaks** enabled it also adds rounded buttons/entries, flat header bars, pill
 scrollbars, cleaner popovers and properly joined linked controls (so header bar
 tab switchers form one segmented control instead of touching rounded pills).
 Checked switches use the same accent track and on-accent indicator as GTK4.
 
-When applying, Monet selects the dark/light variant of the current GTK3 theme
-if one exists (for example `Adwaita` → `Adwaita-dark`, or an installed
-`adw-gtk3` → `adw-gtk3-dark`). The original theme is recorded and restored on
-reset or when the GTK3 switch is turned off. No third-party GTK3 theme is
-required.
+Stock Adwaita's GTK3 widgets are too crude for this layer (oversized
+switches, square corners), so Monet bundles upstream
+[`adw-gtk3`](https://github.com/lassekongo83/adw-gtk3) v6.5 under
+`data/themes/` (LGPL-2.1; see `data/themes/LICENSE-adw-gtk3`) and installs
+it per-user on apply. When applying, the Adwaita family (`Adwaita`,
+`Adwaita-dark`, `adw-gtk3`, `adw-gtk3-dark`) selects the bundled
+`adw-gtk3`/`adw-gtk3-dark` variant for the mode; any other theme family
+you picked keeps its own light/dark pairing. The original theme is
+recorded and restored on reset or when the GTK3 switch is turned off.
 
 ### Qt apps
 
@@ -578,7 +586,7 @@ Preferences live in `~/.config/monet-gnome/config.json`:
 | `apply_gtk4` | `true` | write GTK4/libadwaita CSS |
 | `apply_gtk3` | `true` | write GTK3 CSS and pick light/dark theme variant |
 | `modern_gtk3` | `true` | add rounded/modern GTK3 tweaks |
-| `material_icons` | `false` | use Material Symbols (rounded) for symbolic icons |
+| `accent_folders` | `true` | tint the default GNOME folder icons with the accent color |
 | `apply_qt` | `true` | set Qt GTK platform theme environment |
 | `apply_flatpak` | `false` | share GTK config and Qt env with Flatpak |
 | `apply_ptyxis` | `true` | write the Monet ANSI palette and select it in Ptyxis profiles |
@@ -762,3 +770,7 @@ Monet GNOME is released under the [MIT License](LICENSE).
 
 It can optionally use [matugen](https://github.com/InioX/matugen) by InioX,
 licensed under GPL-2.0, as a separate executable.
+
+The bundled GTK3 base theme, [adw-gtk3](https://github.com/lassekongo83/adw-gtk3)
+v6.5 by lassekongo83, is licensed under LGPL-2.1 (see
+`data/themes/LICENSE-adw-gtk3`); it remains a separate upstream component.
