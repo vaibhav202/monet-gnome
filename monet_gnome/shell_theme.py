@@ -14,9 +14,7 @@ from dataclasses import dataclass
 import os
 from pathlib import Path
 import re
-from typing import Iterable
-
-from . import colors, paths
+from . import colors, gsettings, paths
 from .palette import Palette
 
 SHELL_THEME_NAME = "monet-gnome"
@@ -278,6 +276,40 @@ def _css_filename(mode: str) -> str:
     return "gnome-shell-dark.css" if mode == "dark" else "gnome-shell-light.css"
 
 
+def _cached_css(candidate: Path, mode: str) -> str:
+    stat = candidate.stat()
+    cache_key = (str(candidate), stat.st_mtime_ns, stat.st_size, mode)
+    if cache_key not in _CSS_CACHE:
+        _CSS_CACHE[cache_key] = candidate.read_text(encoding="utf-8")
+    return _CSS_CACHE[cache_key]
+
+
+def _active_theme_css(mode: str) -> Path | None:
+    """Stylesheet of the currently selected system theme, if any.
+
+    Distributions such as Ubuntu ship a customized Shell theme (Yaru)
+    whose stylesheets carry distro-specific widgets (dock/panel) that the
+    vanilla GResource lacks; prefer it as the recoloring template so
+    those survive.  Monet's own generated theme is never used as input.
+    """
+    name = gsettings.get_string("org.gnome.shell.extensions.user-theme", "name", "")
+    if not name or name == SHELL_THEME_NAME:
+        return None
+    filename = _css_filename(mode)
+    directories = (
+        paths.DATA_HOME / "themes" / name / "gnome-shell",
+        Path("/usr/local/share/themes") / name / "gnome-shell",
+        Path("/usr/share/themes") / name / "gnome-shell",
+        Path("/usr/share/gnome-shell/theme") / name,
+    )
+    for directory in directories:
+        for candidate_name in dict.fromkeys((filename, "gnome-shell.css")):
+            candidate = directory / candidate_name
+            if candidate.is_file():
+                return candidate
+    return None
+
+
 def default_css(mode: str) -> str:
     """Return the unmodified system stylesheet for *mode*."""
     mode = "dark" if mode == "dark" else "light"
@@ -296,6 +328,13 @@ def default_css(mode: str) -> str:
             except OSError as error:
                 raise ShellThemeError(f"could not read {candidate}: {error}") from error
         return _CSS_CACHE[cache_key]
+
+    active = _active_theme_css(mode)
+    if active is not None:
+        try:
+            return _cached_css(active, mode)
+        except OSError:
+            pass
 
     entry = SHELL_GRESOURCE_ENTRIES[mode]
     last_error = ""
@@ -838,6 +877,20 @@ def render_shell_css(palette: Palette, mode: str, template: str | None = None) -
         dark_context = mode == "dark" or _selector_is_dark(selector, section)
         out.append(_render_rule(selector, body, palette, mode, dark_context))
         index = body_end + 1
+
+    # Material 3 switch indicators: the stock handle is a near-white
+    # circle; use a muted knob on the off track and the on-accent knob on
+    # the accent track. Track and border styling stays stock.
+    roles = palette.roles(mode)
+    out.append(
+        "\n/* Monet GNOME: Material 3 toggle-switch indicators. */\n"
+        ".toggle-switch .handle {\n"
+        f"  background-color: {roles['on_surface_variant']};\n"
+        "}\n"
+        ".toggle-switch:checked .handle {\n"
+        f"  background-color: {roles['on_primary']};\n"
+        "}\n"
+    )
     return "".join(out)
 
 
