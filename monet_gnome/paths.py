@@ -7,7 +7,6 @@ from pathlib import Path
 
 APP_ID = "io.github.monetgnome.Monet"
 APP_NAME = "Monet"
-APP_SUMMARY = "Material You theming for GNOME"
 VERSION = "0.1.0"
 
 _XDG_CONFIG = os.environ.get("XDG_CONFIG_HOME")
@@ -33,10 +32,6 @@ MATUGEN_CONFIG_FILE = STATE_DIR / "matugen.toml"
 INSTALL_DIR = DATA_HOME / "monet-gnome"
 VENDORED_MATUGEN = INSTALL_DIR / "bin" / "matugen"
 
-SYSTEMD_UNIT = "monet-gnome.service"
-SYSTEMD_UNIT_FILE = CONFIG_HOME / "systemd" / "user" / SYSTEMD_UNIT
-DESKTOP_FILE = DATA_HOME / "applications" / f"{APP_ID}.desktop"
-ICON_FILE = DATA_HOME / "icons" / "hicolor" / "scalable" / "apps" / f"{APP_ID}.svg"
 
 
 def ensure_directories() -> None:
