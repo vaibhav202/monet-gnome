@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import shutil
 import stat
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -78,7 +80,16 @@ class GdmHelperTests(unittest.TestCase):
         self.assertEqual(result["warnings"], [])
 
         css = self.root / gdm_helper.THEME_CSS.lstrip("/")
-        self.assertEqual(css.read_text(encoding="utf-8"), VALID_CSS)
+        css_text = css.read_text(encoding="utf-8")
+        self.assertTrue(css_text.startswith(VALID_CSS))
+        # The greeter backdrop is painted from the stylesheet, not dconf.
+        self.assertIn("#lockDialogGroup", css_text)
+        self.assertIn(
+            'background-image: url("file:///usr/share/backgrounds/monet-gnome/wallpaper.png")',
+            css_text,
+        )
+        self.assertIn("background-size: cover", css_text)
+        self.assertIn(".login-dialog", css_text)
         extension = self.root / gdm_helper.EXTENSION_DIR.lstrip("/")
         metadata = json.loads((extension / "metadata.json").read_text(encoding="utf-8"))
         self.assertEqual(metadata["uuid"], gdm_helper.EXTENSION_UUID)
@@ -152,7 +163,10 @@ class GdmHelperTests(unittest.TestCase):
         self.assertEqual(result["id"], "second")
         self.assertTrue(result["synced"])
         css = self.root / gdm_helper.THEME_CSS.lstrip("/")
-        self.assertEqual(css.read_text(encoding="utf-8"), new_css)
+        css_text = css.read_text(encoding="utf-8")
+        self.assertTrue(css_text.startswith(new_css))
+        # Preserved login background still gets the greeter CSS rule.
+        self.assertIn("#lockDialogGroup", css_text)
         # The previously copied login background is preserved when none is supplied.
         dconf = (self.root / gdm_helper.DCONF_FILE.lstrip("/")).read_text(encoding="utf-8")
         self.assertIn("wallpaper.png", dconf)
@@ -305,6 +319,63 @@ class GdmHelperTests(unittest.TestCase):
         self.assertNotIn("cursor-theme", dconf)
         self.assertNotIn("font-size", dconf)
         self.assertNotIn("monospace-font-name", dconf)
+
+    def _icon_archive(self, extra: dict[str, bytes] | None = None) -> bytes:
+        files = {
+            "index.theme": b"[Icon Theme]\nName=MonetAccentFolders\n",
+            "symbolic/actions/test-symbolic.svg": b"<svg/>\n",
+        }
+        if extra:
+            files.update(extra)
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+            for name, data in sorted(files.items()):
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                archive.addfile(info, io.BytesIO(data))
+        return buffer.getvalue()
+
+    def test_apply_installs_system_accent_folders_and_remove_cleans_them(self) -> None:
+        staging = _make_staging(
+            request_override={
+                "icons": gdm_helper.ICON_ARCHIVE,
+                "icon_theme": "MonetAccentFolders",
+            }
+        )
+        self.addCleanup(lambda: __import__("shutil").rmtree(staging, ignore_errors=True))
+        (staging / gdm_helper.ICON_ARCHIVE).write_bytes(self._icon_archive())
+        result = gdm_helper.apply_from(
+            staging, os.getuid(), os.getgid(), root=self.root, install_service=False
+        )
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["icons"], gdm_helper.ICON_ARCHIVE)
+        installed = self.root / gdm_helper.system_icon_dir("MonetAccentFolders").lstrip("/")
+        self.assertEqual(
+            (installed / "symbolic/actions/test-symbolic.svg").read_bytes(), b"<svg/>\n"
+        )
+        self.assertTrue((installed / "index.theme").is_file())
+
+        removed = gdm_helper.remove_all(root=self.root)
+        self.assertTrue(removed["ok"])
+        self.assertFalse(installed.exists())
+
+    def test_system_icon_archive_rejects_unsafe_paths(self) -> None:
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+            data = b"evil"
+            info = tarfile.TarInfo("../evil.svg")
+            info.size = len(data)
+            archive.addfile(info, io.BytesIO(data))
+            index = tarfile.TarInfo("index.theme")
+            index.size = 4
+            archive.addfile(index, io.BytesIO(b"[I]\n"))
+        with self.assertRaises(ValueError):
+            gdm_helper._install_system_icons(
+                self.root, buffer.getvalue(), "MonetAccentFolders"
+            )
+        self.assertFalse(
+            (self.root / gdm_helper.system_icon_dir("MonetAccentFolders").lstrip("/")).exists()
+        )
 
 
 class GdmBackendTests(unittest.TestCase):
@@ -578,6 +649,64 @@ class GdmBackendTests(unittest.TestCase):
         self.assertTrue(staged.startswith(b"\x89PNG\r\n\x1a\n"))
         self.assertNotEqual(staged, WALLPAPER.read_bytes())
         self.assertEqual(warnings, [])
+        # Papirus is a system theme; no icon archive is packaged for it.
+        self.assertIsNone(request["icons"])
+
+    def test_stage_packages_accent_folders_only_when_selected(self) -> None:
+        theme_dir = backends.folder_icons.theme_dir()
+        self.addCleanup(
+            lambda: __import__("shutil").rmtree(theme_dir, ignore_errors=True)
+        )
+        places = theme_dir / "scalable" / "places"
+        places.mkdir(parents=True, exist_ok=True)
+        (theme_dir / "index.theme").write_text("[Icon Theme]\n", encoding="utf-8")
+        (places / "folder.svg").write_text("<svg/>\n", encoding="utf-8")
+        backends.gsettings.set_string(
+            "org.gnome.desktop.interface", "icon-theme", "MonetAccentFolders"
+        )
+        staging, request, warnings = backends._stage_gdm_apply(
+            "css{}",
+            "dark",
+            WALLPAPER,
+            "req10",
+            accent="#f3bd6e",
+            with_folder_icons=True,
+        )
+        self.addCleanup(lambda: __import__("shutil").rmtree(staging, ignore_errors=True))
+        self.assertEqual(request["icons"], gdm_helper.ICON_ARCHIVE)
+        self.assertEqual(request["icon_theme"], "MonetAccentFolders")
+        archive_path = staging / gdm_helper.ICON_ARCHIVE
+        self.assertTrue(archive_path.is_file())
+        with tarfile.open(archive_path, "r:gz") as archive:
+            names = archive.getnames()
+        self.assertIn("index.theme", names)
+        self.assertIn("scalable/places/folder.svg", names)
+
+        staging2, request2, _ = backends._stage_gdm_apply(
+            "css{}", "dark", WALLPAPER, "req11", accent="#f3bd6e"
+        )
+        self.addCleanup(lambda: __import__("shutil").rmtree(staging2, ignore_errors=True))
+        self.assertIsNone(request2["icons"])
+
+    def test_stage_request_id_is_content_hash(self) -> None:
+        # GUI and daemon applies of the same theme race through the spool;
+        # identical content must produce the same request id so either
+        # sync confirmation satisfies both waiters.
+        staging1, request1, _ = backends._stage_gdm_apply(
+            "css{}", "dark", WALLPAPER, "random-one", accent="#f3bd6e"
+        )
+        self.addCleanup(lambda: __import__("shutil").rmtree(staging1, ignore_errors=True))
+        staging2, request2, _ = backends._stage_gdm_apply(
+            "css{}", "dark", WALLPAPER, "random-two", accent="#f3bd6e"
+        )
+        self.addCleanup(lambda: __import__("shutil").rmtree(staging2, ignore_errors=True))
+        self.assertEqual(request1["id"], request2["id"])
+        self.assertEqual(len(request1["id"]), 12)
+        staging3, request3, _ = backends._stage_gdm_apply(
+            "css{changed}", "dark", WALLPAPER, "random-three", accent="#f3bd6e"
+        )
+        self.addCleanup(lambda: __import__("shutil").rmtree(staging3, ignore_errors=True))
+        self.assertNotEqual(request1["id"], request3["id"])
 
     def test_tinted_wallpaper_blends_toward_accent(self) -> None:
         import gi
@@ -603,6 +732,15 @@ class GdmBackendTests(unittest.TestCase):
         out = GdkPixbuf.Pixbuf.new_from_file(str(tinted_path))
         pixels = out.get_pixels()
         self.assertEqual(tuple(pixels[:3]), (217, 13, 13))
+
+        # With a black backdrop the same pixel is pulled much darker, so
+        # pale accents cannot wash out greeter text.
+        backed = backends._tinted_wallpaper_bytes(source, "#ff0000", "#000000")
+        self.assertIsNotNone(backed)
+        backed_path = source.parent / "backed.png"
+        backed_path.write_bytes(backed)
+        backed_out = GdkPixbuf.Pixbuf.new_from_file(str(backed_path))
+        self.assertEqual(tuple(backed_out.get_pixels()[:3]), (119, 7, 7))
 
     def test_apply_unavailable_when_gdm_missing(self) -> None:
         with mock.patch.object(backends, "_gdm_present", return_value=False):
