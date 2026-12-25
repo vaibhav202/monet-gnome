@@ -182,6 +182,7 @@ def reset_environment() -> None:
 
     _interface_set("color-scheme", "default")
     _interface_set("gtk-theme", "Adwaita")
+    _interface_set("icon-theme", "Adwaita")
     _interface_set("accent-color", "blue")
     _background_set("picture-uri", WALLPAPER.as_uri())
     _background_set("picture-uri-dark", WALLPAPER.as_uri())
