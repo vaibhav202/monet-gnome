@@ -98,6 +98,8 @@ for required in \
     "$SOURCE_DIR/data/$APP_ID.desktop" \
     "$SOURCE_DIR/data/$APP_ID.metainfo.xml" \
     "$SOURCE_DIR/data/icons/hicolor/scalable/apps/$APP_ID.svg" \
+    "$SOURCE_DIR/data/themes/adw-gtk3/gtk-3.0/gtk.css" \
+    "$SOURCE_DIR/data/themes/adw-gtk3-dark/gtk-3.0/gtk.css" \
     "$SOURCE_DIR/data/monet-gnome.service"; do
     if [ ! -f "$required" ]; then
         echo "error: missing project file: $required" >&2
@@ -163,6 +165,7 @@ cp -R "$SOURCE_DIR/monet_gnome" "$INSTALL_DIR/monet_gnome"
 find "$INSTALL_DIR/monet_gnome" -type d -name __pycache__ -prune -exec rm -rf {} +
 mkdir -p "$INSTALL_DIR/data"
 cp -R "$SOURCE_DIR/data/icons" "$INSTALL_DIR/data/icons"
+cp -R "$SOURCE_DIR/data/themes" "$INSTALL_DIR/data/themes"
 install -m 644 "$SOURCE_DIR/README.md" "$INSTALL_DIR/README.md"
 install -m 644 "$SOURCE_DIR/LICENSE" "$INSTALL_DIR/LICENSE"
 install -m 755 "$SOURCE_DIR/uninstall.sh" "$INSTALL_DIR/uninstall.sh"
@@ -244,6 +247,42 @@ else
         fi
         rm -rf "$TMP_DIR"
         TMP_DIR=""
+    fi
+fi
+
+# ---------------------------------------------------------------------------
+# User Themes extension (optional instant-reload bridge for Shell theming)
+
+USER_THEME_SCHEMA="/usr/share/glib-2.0/schemas/org.gnome.shell.extensions.user-theme.gschema.xml"
+USER_THEME_EXT="/usr/share/gnome-shell/extensions/user-theme@gnome-shell-extensions.gcampax.github.com"
+if [ -f "$USER_THEME_SCHEMA" ] || [ -d "$USER_THEME_EXT" ]; then
+    echo "User Themes extension found; Monet selects its theme automatically on first apply."
+else
+    echo "note: GNOME Shell 'User Themes' extension not found (optional — Monet's own"
+    echo "      extension covers desktop/lock theming; User Themes only reloads instantly)."
+    DISTRO_ID="$(. /etc/os-release 2>/dev/null; echo "${ID:-}")"
+    PKG_MANAGER=""
+    case "$DISTRO_ID" in
+        fedora|rhel|centos|nobara) PKG_MANAGER="dnf" ;;
+        ubuntu|debian|pop|linuxmint|elementary) PKG_MANAGER="apt-get" ;;
+        arch|manjaro|endeavouros) PKG_MANAGER="pacman" ;;
+    esac
+    if [ -z "$PKG_MANAGER" ]; then
+        if command -v dnf >/dev/null 2>&1; then PKG_MANAGER="dnf";
+        elif command -v apt-get >/dev/null 2>&1; then PKG_MANAGER="apt-get";
+        elif command -v pacman >/dev/null 2>&1; then PKG_MANAGER="pacman"; fi
+    fi
+    if [ -n "$PKG_MANAGER" ] && command -v pkexec >/dev/null 2>&1 && { [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; }; then
+        echo "Installing gnome-shell-extensions via pkexec ($PKG_MANAGER; administrator approval may pop up)…"
+        if [ "$PKG_MANAGER" = "pacman" ]; then
+            timeout 300 pkexec "$PKG_MANAGER" -S --noconfirm --needed gnome-shell-extensions >/dev/null 2>&1 \
+                || echo "note: could not install gnome-shell-extensions; install it manually later if you want instant in-session Shell theming."
+        else
+            timeout 300 pkexec "$PKG_MANAGER" install -y gnome-shell-extensions >/dev/null 2>&1 \
+                || echo "note: could not install gnome-shell-extensions; install it manually later if you want instant in-session Shell theming."
+        fi
+    elif [ -n "$PKG_MANAGER" ]; then
+        echo "       Install it with: sudo $PKG_MANAGER install gnome-shell-extensions"
     fi
 fi
 
