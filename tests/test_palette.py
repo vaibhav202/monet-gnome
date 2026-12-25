@@ -1,3 +1,4 @@
+import math
 import re
 import unittest
 
@@ -17,9 +18,93 @@ from monet_gnome.palette import (
 HEX_RE = re.compile(r"^#[0-9a-f]{6}$")
 
 
+def _lab(hex_color: str) -> tuple[float, float, float]:
+    def lin(channel: float) -> float:
+        return channel / 12.92 if channel <= 0.04045 else ((channel + 0.055) / 1.055) ** 2.4
+
+    r, g, b = (lin(int(hex_color[i : i + 2], 16) / 255.0) for i in (1, 3, 5))
+    x = (0.4124 * r + 0.3576 * g + 0.1805 * b) / 0.95047
+    y = 0.2126 * r + 0.7152 * g + 0.0722 * b
+    z = (0.0193 * r + 0.1192 * g + 0.9505 * b) / 1.08883
+
+    def f(t: float) -> float:
+        return t ** (1 / 3) if t > 0.008856 else 7.787 * t + 16 / 116
+
+    fx, fy, fz = f(x), f(y), f(z)
+    return (116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz))
+
+
+def _delta_e2000(first: str, second: str) -> float:
+    l1, a1, b1 = _lab(first)
+    l2, a2, b2 = _lab(second)
+    c1, c2 = math.hypot(a1, b1), math.hypot(a2, b2)
+    cbar = (c1 + c2) / 2
+    g = 0.5 * (1 - math.sqrt(cbar**7 / (cbar**7 + 25**7)))
+    a1p, a2p = (1 + g) * a1, (1 + g) * a2
+    c1p, c2p = math.hypot(a1p, b1), math.hypot(a2p, b2)
+
+    def hp(ap: float, b: float) -> float:
+        if ap == 0 and b == 0:
+            return 0.0
+        h = math.degrees(math.atan2(b, ap))
+        return h + 360 if h < 0 else h
+
+    h1p, h2p = hp(a1p, b1), hp(a2p, b2)
+    dl, dc = l2 - l1, c2p - c1p
+    dhp = h2p - h1p
+    if c1p * c2p == 0:
+        dhp = 0.0
+    elif abs(dhp) > 180:
+        dhp -= 360 if dhp > 180 else -360
+    dh = 2 * math.sqrt(c1p * c2p) * math.sin(math.radians(dhp / 2))
+    lbar, cbarp = (l1 + l2) / 2, (c1p + c2p) / 2
+    if c1p * c2p == 0:
+        hbar = h1p + h2p
+    elif abs(h1p - h2p) <= 180:
+        hbar = (h1p + h2p) / 2
+    elif h1p + h2p < 360:
+        hbar = (h1p + h2p + 360) / 2
+    else:
+        hbar = (h1p + h2p - 360) / 2
+    t = (
+        1
+        - 0.17 * math.cos(math.radians(hbar - 30))
+        + 0.24 * math.cos(math.radians(2 * hbar))
+        + 0.32 * math.cos(math.radians(3 * hbar + 6))
+        - 0.20 * math.cos(math.radians(4 * hbar - 63))
+    )
+    dtheta = 30 * math.exp(-(((hbar - 275) / 25) ** 2))
+    rc = 2 * math.sqrt(cbarp**7 / (cbarp**7 + 25**7))
+    sl = 1 + (0.015 * (lbar - 50) ** 2) / math.sqrt(20 + (lbar - 50) ** 2)
+    sc = 1 + 0.045 * cbarp
+    sh = 1 + 0.015 * cbarp * t
+    rt = -rc * math.sin(math.radians(2 * dtheta))
+    return math.sqrt((dl / sl) ** 2 + (dc / sc) ** 2 + (dh / sh) ** 2 + rt * (dc / sc) * (dh / sh))
+
+
 class BuiltinPaletteTests(unittest.TestCase):
     def setUp(self) -> None:
         reset_environment()
+
+    def test_builtin_tracks_matugen_reference_outputs(self) -> None:
+        # Golden values recorded from the reference engine (matugen 4.2.0)
+        # for seed #1e88e5 / tonal-spot in Dec 2026.  The built-in engine
+        # is calibrated to track them within a small ΔE2000 tolerance.
+        palette = build_builtin_palette("#1e88e5", "tonal-spot")
+        expected = {
+            ("light", "primary"): "#39608f",
+            ("dark", "primary"): "#a3c9fe",
+            ("light", "primary_container"): "#d3e4ff",
+            ("dark", "primary_container"): "#1d4875",
+            ("light", "surface"): "#f8f9ff",
+            ("dark", "surface"): "#111418",
+            ("light", "success"): "#2ec27e",
+            ("dark", "on_success"): "#00210f",
+            ("light", "warning"): "#e5a50a",
+        }
+        for (mode, role), reference in expected.items():
+            with self.subTest(mode=mode, role=role):
+                self.assertLess(_delta_e2000(palette.roles(mode)[role], reference), 5.0)
 
     def test_all_schemes_have_every_role(self) -> None:
         for scheme in SCHEME_KEYS:
@@ -73,9 +158,11 @@ class BuiltinPaletteTests(unittest.TestCase):
         mono_r, mono_g, mono_b = colors.hex_to_rgb(primaries["monochrome"])
         self.assertLessEqual(max(mono_r, mono_g, mono_b) - min(mono_r, mono_g, mono_b), 1)
         self.assertGreater(len(set(primaries.values())), 5, primaries)
+        # Rainbow differs from tonal-spot in its neutral surfaces, not its
+        # accent palettes (matches the reference engine's behavior).
         self.assertNotEqual(
-            build_builtin_palette("#a2c630", "rainbow").dark["secondary"],
-            build_builtin_palette("#a2c630", "tonal-spot").dark["secondary"],
+            build_builtin_palette("#a2c630", "rainbow").dark["surface_container"],
+            build_builtin_palette("#a2c630", "tonal-spot").dark["surface_container"],
         )
 
     def test_monochrome_is_gray(self) -> None:
