@@ -201,8 +201,4 @@ def sync() -> None:
         pass
 
 
-def describe(schema_name: str, key: str) -> Any:
-    """Return a key's current string value or None for status output."""
-    if not has_key(schema_name, key):
-        return None
-    return get_string(schema_name, key)
+
