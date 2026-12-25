@@ -21,7 +21,7 @@ from . import paths
 
 EXTENSION_UUID = "monet-gnome-shell@monetgnome.local"
 EXTENSION_NAME = "Monet GNOME Shell Theme"
-SHELL_VERSIONS = ["45", "46", "47", "48", "49", "50"]
+SHELL_VERSIONS = ["45", "46", "47", "48", "49", "50", "51"]
 
 EXTENSION_JS = """\
 // Managed by Monet GNOME. Do not edit.
