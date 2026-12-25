@@ -60,6 +60,8 @@ class ShellExtensionTests(unittest.TestCase):
         self.assertIn("extension-state-changed", script)
         self.assertIn("user-theme@gnome-shell-extensions.gcampax.github.com", script)
         self.assertIn("GLib.idle_add", script)
+        self.assertNotIn("insert_child_at_index", script)
+        self.assertNotIn("open-state-changed", script)
         self.assertIn("Main.getThemeStylesheet", script)
 
     def test_disable_does_not_clear_another_extensions_stylesheet(self) -> None:
