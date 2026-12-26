@@ -38,8 +38,10 @@ your original look.
 - **Generated GNOME Shell theme**: recolors the Shell stylesheet installed on
   your system at apply time — panel, overview, dash, OSDs, dialogs and lock
   screen — without copying or redistributing GNOME's CSS.
-- **Optional matugen engine** (pinned v4.2.0) for the complete Material scheme
-  family, with a **built-in OKLCH engine** as a zero-dependency fallback.
+- **Built-in OKLCH engine** by default — no downloads, works offline. The
+  optional [matugen](https://github.com/InioX/matugen) engine (pinned
+  v4.2.0) can be installed with `--with-matugen` for the complete
+  Material scheme family exactly as upstream generates it.
 
 ---
 
@@ -61,9 +63,8 @@ your original look.
 - 🗂️ **Accent-colored folders** — the default GNOME folder icons tinted
   with your palette's accent instead of blue; every other icon keeps
   following your chosen icon theme.
-- 🪶 **Works out of the box** — a built-in color engine needs no downloads;
-  the optional [matugen](https://github.com/InioX/matugen) engine is fetched
-  for you at install time.
+- 🪶 **Works out of the box** — the built-in color engine needs no
+  downloads (matugen is optional via `./install.sh --with-matugen`).
 
 ---
 
@@ -138,19 +139,20 @@ cd monet-gnome
 | Desktop entry | `~/.local/share/applications/io.github.monetgnome.Monet.desktop` |
 | App icon | `~/.local/share/icons/hicolor/scalable/apps/io.github.monetgnome.Monet.svg` |
 | AppStream metadata | `~/.local/share/metainfo/io.github.monetgnome.Monet.metainfo.xml` |
-| matugen 4.2.0 (optional) | `~/.local/share/monet-gnome/bin/matugen` |
+| matugen 4.2.0 (optional, `--with-matugen`) | `~/.local/share/monet-gnome/bin/matugen` |
 | systemd user unit | `~/.config/systemd/user/monet-gnome.service` |
 
 Installer options:
 
 ```bash
-./install.sh --no-matugen    # skip the matugen download; built-in engine only
+./install.sh --with-matugen  # also download the optional matugen engine (built-in is default)
 ./install.sh --no-service    # install the unit but do not enable/start it
 ./install.sh --apply         # generate and apply the theme immediately
 ./install.sh --help
 ```
 
-The installer checks for GTK4/libadwaita, copies the app, and downloads the
+The installer checks for GTK4/libadwaita and copies the app. With
+`--with-matugen` it also downloads the
 pinned matugen release
 `https://github.com/InioX/matugen/releases/download/v4.2.0/matugen-4.2.0-x86_64.tar.gz`
 and verifies its SHA-256 before installing it. If the download fails it warns
@@ -209,9 +211,8 @@ The window has a top tab bar with four pages:
    - **Wallpaper color**: when using the wallpaper seed and several colors
      were extracted, pick which one drives the palette (the selected swatch
      shows a check mark). For matugen, this is its `--source-color-index`.
-   - **Palette engine**: Automatic (matugen when available, else built-in),
-     matugen, or Built-in OKLCH.
-   - **Extra contrast**: matugen's contrast adjustment from −1 to 1.
+   - **Color engine**: Built-in (default) or matugen.
+   - **Extra contrast**: raise or lower palette contrast (−1 to 1); works with both engines.
 2. **Apps** — switches for Qt, Flatpak, Ptyxis, Zed, VS Code and Firefox.
 3. **System** — switches for GTK4/libadwaita, GTK3 and modern GTK3 tweaks,
    GNOME Shell, GDM login screen, GNOME accent sync and automatic
@@ -578,7 +579,7 @@ Preferences live in `~/.config/monet-gnome/config.json`:
 | --- | --- | --- |
 | `mode` | `auto` | `auto`, `light` or `dark` |
 | `scheme` | `tonal-spot` | one of the ten scheme keys |
-| `engine` | `auto` | `auto`, `matugen` or `builtin` |
+| `engine` | `builtin` | `builtin` or `matugen` |
 | `seed` | `auto` | `auto` (wallpaper) or `#rrggbb` |
 | `source_index` | `0` | which extracted wallpaper color to use (0–7) |
 | `contrast` | `0.0` | matugen contrast adjustment (−1.0 to 1.0) |
@@ -593,6 +594,7 @@ Preferences live in `~/.config/monet-gnome/config.json`:
 | `apply_zed` | `true` | generate the Zed Monet theme family and select it in settings |
 | `apply_vscode` | `true` | generate a VS Code theme extension and select it in settings |
 | `apply_firefox` | `true` | theme Firefox via Pywalfox when installed, otherwise generate userChrome/new-tab CSS |
+| `apply_text_editor` | `true` | install Monet light/dark GtkSourceView schemes and select them in Text Editor |
 | `apply_shell` | `true` | generate and enable the GNOME Shell user theme |
 | `apply_gdm` | `false` | theme the GDM login screen via the privileged helper |
 | `sync_accent` | `true` | set GNOME accent to the nearest preset |
