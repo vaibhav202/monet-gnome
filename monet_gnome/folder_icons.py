@@ -1,10 +1,12 @@
 """Accent-tinted default folder icons.
 
 Monet's only icon-theme intervention: a tiny per-user theme that inherits
-the user's current icon theme and overrides just the folder glyphs
+the default Adwaita icon theme and overrides just the folder glyphs
 (``folder``, ``folder-open``, ``inode-directory`` and Adwaita's special
 place folders such as ``user-desktop``/``folder-documents``) recolored
-from the system Adwaita artwork into the active Monet accent.  The source SVGs and
+from the system Adwaita artwork into the active Monet accent.  It only
+applies while the Adwaita family is the selected icon theme; third-party
+themes keep their own folder designs untouched.  The source SVGs and
 PNG are read from the installed Adwaita theme at apply time and recolored
 in OKLCH (accent hue/chroma, source lightness preserved), so nothing
 icon-artwork is vendored or redistributed and every other icon keeps
@@ -31,6 +33,9 @@ KEY = "icon-theme"
 STATE_KEY = "accent-folders.icon-theme"
 INDEX_NAME = "index.theme"
 DEFAULT_ICON_THEME = "Adwaita"
+# Accent folders only apply on the default GNOME icon theme.  Third-party
+# themes (Papirus etc.) have their own folder designs and are left alone.
+ADWAITA_FAMILY = ("Adwaita", "Adwaita-dark")
 
 # Legacy MonetMaterialSymbols theme (removed feature): migrated on apply.
 LEGACY_THEME_NAME = "MonetMaterialSymbols"
@@ -266,11 +271,18 @@ def _index_text(inherits: str, installed_dirs: list[str]) -> str:
     return "\n".join(lines)
 
 
-def apply_theme(state: State, accent_hex: str) -> list[str]:
+def apply_theme(state: State, accent_hex: str) -> tuple[bool, list[str]]:
+    """Install the accent folders when the Adwaita family is selected.
+
+    Returns ``(applied, warnings)``.  When the user has picked a
+    third-party icon theme, Monet steps aside: any previously installed
+    MonetAccentFolders theme is removed (restoring the user's own theme
+    selection if ours was active) and ``applied`` is False.
+    """
     warnings: list[str] = []
     adwaita = _adwaita_dir()
     if adwaita is None:
-        return ["Adwaita icon theme not found for folder tinting"]
+        return False, ["Adwaita icon theme not found for folder tinting"]
 
     with _install_lock():
         legacy_original = None
@@ -294,6 +306,17 @@ def apply_theme(state: State, accent_hex: str) -> list[str]:
             inherits = current
         if inherits in (THEME_NAME, LEGACY_THEME_NAME):
             inherits = DEFAULT_ICON_THEME
+
+        if inherits not in ADWAITA_FAMILY:
+            record = state.data.get("files", {}).get(str(index_path()))
+            existed = bool(record.get("existed")) if isinstance(record, dict) else False
+            state.data["original"].pop(STATE_KEY, None)
+            state.restore_file(index_path())
+            if not existed:
+                shutil.rmtree(theme_dir(), ignore_errors=True)
+            if current == THEME_NAME:
+                gsettings.set_string(SCHEMA, KEY, inherits)
+            return False, warnings
 
         state.backup_file(index_path())
         target = theme_dir()
@@ -331,7 +354,7 @@ def apply_theme(state: State, accent_hex: str) -> list[str]:
 
     if not gsettings.set_string(SCHEMA, KEY, THEME_NAME, state=state, remember_key=STATE_KEY):
         warnings.append("Could not set the MonetAccentFolders icon theme")
-    return warnings
+    return True, warnings
 
 
 def remove_theme(state: State) -> list[str]:
