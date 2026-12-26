@@ -13,7 +13,7 @@ MATUGEN_VERSION="4.2.0"
 MATUGEN_URL="${MONET_MATUGEN_URL:-https://github.com/InioX/matugen/releases/download/v${MATUGEN_VERSION}/matugen-${MATUGEN_VERSION}-x86_64.tar.gz}"
 MATUGEN_SHA256="${MONET_MATUGEN_SHA256:-a2e3b50e49ed6439999ba3c252ed04fabd98ee4e9d12e5e5dff2e66370569751}"
 
-WITH_MATUGEN=1
+WITH_MATUGEN=0
 WITH_SERVICE=1
 DO_APPLY=0
 
@@ -67,7 +67,8 @@ own per-user Shell extension (desktop and lock screen), and can optionally
 theme the GDM login screen (asks for administrator approval once).
 
 Options:
-  --no-matugen    Do not download matugen; use only the built-in OKLCH engine.
+  --with-matugen  Also download the optional matugen engine (built-in is the default).
+  --no-matugen    Do not download matugen (the default).
   --no-service    Install the systemd unit but do not enable/start it now.
   --apply         Generate a palette and apply the theme immediately.
   -h, --help      Show this help.
@@ -81,6 +82,7 @@ EOF
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
+        --with-matugen) WITH_MATUGEN=1 ;;
         --no-matugen) WITH_MATUGEN=0 ;;
         --no-service) WITH_SERVICE=0 ;;
         --apply) DO_APPLY=1 ;;
@@ -188,7 +190,7 @@ echo "Installed $APP_NAME into $INSTALL_DIR"
 # matugen (optional external palette engine)
 
 if [ "$WITH_MATUGEN" -eq 0 ]; then
-    echo "Skipped matugen (--no-matugen); the built-in OKLCH engine will be used."
+    echo "Built-in OKLCH engine is the default; pass --with-matugen to also install matugen."
 else
     ARCH="$(uname -m)"
     MATUGEN_TARGET="$INSTALL_DIR/bin/matugen"
