@@ -14,7 +14,7 @@
     <ul>
       <li>Live light and dark previews with copyable color swatches</li>
       <li>Ten Material schemes, custom seeds and wallpaper source colors</li>
-      <li>matugen palette engine with a built-in OKLCH fallback</li>
+      <li>Built-in OKLCH palette engine by default; optional matugen engine</li>
       <li>Portable app theming from the same palette: Ptyxis ANSI palettes,
           Zed and VS Code theme families, and Firefox userChrome/new-tab CSS</li>
       <li>GNOME Shell user theme generated from the installed Shell stylesheet,
@@ -38,6 +38,14 @@
   <url type="bugtracker">https://github.com/vaibhav202/monet-gnome/issues</url>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.2.0" date="2026-12-26">
+      <description>
+        <p>GDM login-screen theming with tinted wallpaper, bundled adw-gtk3
+        GTK3 base, accent-colored default folder icons, GNOME Text Editor
+        schemes, a VS Code theme registration fix, and the built-in engine
+        as the default.</p>
+      </description>
+    </release>
     <release version="0.1.0" date="2026-12-20">
       <description>
         <p>First release of the Monet control center, engine, daemon, GNOME Shell
