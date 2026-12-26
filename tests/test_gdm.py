@@ -359,6 +359,71 @@ class GdmHelperTests(unittest.TestCase):
         self.assertTrue(removed["ok"])
         self.assertFalse(installed.exists())
 
+    def test_missing_icon_archive_warns_and_strips_instead_of_failing(self) -> None:
+        staging = _make_staging(
+            request_override={
+                "icons": gdm_helper.ICON_ARCHIVE,
+                "icon_theme": "MonetAccentFolders",
+                "interface": {
+                    "icon-theme": "MonetAccentFolders",
+                    "font-name": "Cantarell 11",
+                },
+            }
+        )
+        self.addCleanup(lambda: __import__("shutil").rmtree(staging, ignore_errors=True))
+        # Deliberately do not write the archive file.
+        result = gdm_helper.apply_from(
+            staging, os.getuid(), os.getgid(), root=self.root, install_service=True
+        )
+        self.assertTrue(result["ok"], result)
+        self.assertTrue(
+            any("Login-screen icons" in w for w in result["warnings"]), result
+        )
+        self.assertEqual(result["icons"], "")
+        self.assertFalse(
+            (self.root / gdm_helper.system_icon_dir("MonetAccentFolders").lstrip("/")).exists()
+        )
+        dconf = (self.root / gdm_helper.DCONF_FILE.lstrip("/")).read_text(encoding="utf-8")
+        self.assertIn("font-name='Cantarell 11'", dconf)
+        self.assertNotIn("icon-theme='MonetAccentFolders'", dconf)
+        spool_request = json.loads(
+            (self.root / gdm_helper.SPOOL_DIR.lstrip("/") / gdm_helper.REQUEST_FILE).read_text(
+                encoding="utf-8"
+            )
+        )
+        self.assertIsNone(spool_request["icons"])
+
+    def test_sync_spool_corrupt_icon_archive_warns_and_strips(self) -> None:
+        staging = _make_staging(
+            request_id="first",
+            request_override={
+                "icons": gdm_helper.ICON_ARCHIVE,
+                "icon_theme": "MonetAccentFolders",
+                "interface": {"icon-theme": "MonetAccentFolders"},
+            },
+        )
+        self.addCleanup(lambda: __import__("shutil").rmtree(staging, ignore_errors=True))
+        (staging / gdm_helper.ICON_ARCHIVE).write_bytes(self._icon_archive())
+        applied = gdm_helper.apply_from(
+            staging, os.getuid(), os.getgid(), root=self.root, install_service=True
+        )
+        self.assertTrue(applied["ok"], applied)
+        spool = self.root / gdm_helper.SPOOL_DIR.lstrip("/")
+        (spool / gdm_helper.ICON_ARCHIVE).write_bytes(b"not a tarball")
+        request = json.loads((spool / gdm_helper.REQUEST_FILE).read_text(encoding="utf-8"))
+        request["id"] = "second"
+
+        result = gdm_helper.sync_spool(root=self.root)
+        self.assertTrue(result["ok"], result)
+        self.assertTrue(result["synced"])
+        self.assertTrue(
+            any("Login-screen icons" in w for w in result["warnings"]), result
+        )
+        stripped = json.loads((spool / gdm_helper.REQUEST_FILE).read_text(encoding="utf-8"))
+        self.assertIsNone(stripped["icons"])
+        dconf = (self.root / gdm_helper.DCONF_FILE.lstrip("/")).read_text(encoding="utf-8")
+        self.assertNotIn("icon-theme='MonetAccentFolders'", dconf)
+
     def test_system_icon_archive_rejects_unsafe_paths(self) -> None:
         buffer = io.BytesIO()
         with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
