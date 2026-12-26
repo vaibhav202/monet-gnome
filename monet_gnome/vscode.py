@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import json
 import shutil
+import time
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -581,6 +583,128 @@ def _extension_files(target: Target, document: ThemeDocument) -> list[tuple[Path
 # Apply and reset
 
 
+def _vscode_running() -> bool:
+    proc = Path("/proc")
+    if not proc.is_dir():
+        return False
+    for entry in proc.iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            comm = (entry / "comm").read_text(encoding="utf-8", errors="ignore").strip()
+        except OSError:
+            continue
+        if comm == "code":
+            return True
+    return False
+
+
+def _register_extension(target: Target, state: State) -> None:
+    """Make VS Code's scanner accept the directly-written extension folder.
+
+    VS Code only loads extensions listed in ``extensions.json``; a folder
+    it does not know is marked in ``.obsolete`` as removed and ignored
+    forever after (which also makes it silently drop our
+    ``workbench.colorTheme`` setting).  Register the entry and clear any
+    stale ``.obsolete`` marker for our folder.
+    """
+    extensions_dir = target.extensions
+    registry = extensions_dir / "extensions.json"
+    obsolete = extensions_dir / ".obsolete"
+    state.backup_file(registry)
+    state.backup_file(obsolete)
+
+    try:
+        obsolete_data = json.loads(read_text(obsolete) or "{}")
+    except (ValueError, json.JSONDecodeError):
+        obsolete_data = {}
+    if isinstance(obsolete_data, dict) and THEME_DIR_NAME in obsolete_data:
+        obsolete_data.pop(THEME_DIR_NAME)
+        atomic_write(obsolete, json.dumps(obsolete_data), mode=0o644)
+
+    try:
+        entries = json.loads(read_text(registry) or "[]")
+    except (ValueError, json.JSONDecodeError):
+        entries = []
+    if not isinstance(entries, list):
+        entries = []
+
+    def _is_ours(entry: Any) -> bool:
+        return (
+            isinstance(entry, dict)
+            and str((entry.get("identifier") or {}).get("id", "")).lower()
+            == THEME_EXTENSION_ID.lower()
+        )
+
+    existing = next((entry for entry in entries if _is_ours(entry)), None)
+    entries = [entry for entry in entries if not _is_ours(entry)]
+    folder = extensions_dir / THEME_DIR_NAME
+    try:
+        size = sum(path.stat().st_size for path in folder.rglob("*") if path.is_file())
+    except OSError:
+        size = 0
+    existing_uuid = None
+    metadata = None
+    if isinstance(existing, dict):
+        existing_uuid = (existing.get("identifier") or {}).get("uuid")
+        if isinstance(existing.get("metadata"), dict):
+            metadata = existing["metadata"]
+    location = str(folder)
+    entries.append(
+        {
+            "identifier": {
+                "id": THEME_EXTENSION_ID,
+                "uuid": existing_uuid
+                or str(uuid.uuid5(uuid.NAMESPACE_URL, THEME_EXTENSION_ID)),
+            },
+            "version": THEME_VERSION,
+            "name": THEME_EXTENSION_NAME,
+            "publisher": THEME_PUBLISHER,
+            "targetPlatform": "undefined",
+            "relativeLocation": THEME_DIR_NAME,
+            "location": {
+                "$mid": 1,
+                "fsPath": location,
+                "_sep": 1,
+                "path": location,
+                "scheme": "file",
+            },
+            "metadata": metadata
+            or {
+                "installedTimestamp": int(time.time() * 1000),
+                "targetPlatform": "undefined",
+                "size": size,
+            },
+        }
+    )
+    atomic_write(registry, json.dumps(entries) + "\n", mode=0o644)
+
+
+def _unregister_extension(target: Target, state: State) -> None:
+    extensions_dir = target.extensions
+    registry = extensions_dir / "extensions.json"
+    try:
+        entries = json.loads(read_text(registry) or "[]")
+    except (ValueError, json.JSONDecodeError):
+        entries = None
+    if isinstance(entries, list):
+        kept = [
+            entry
+            for entry in entries
+            if not (
+                isinstance(entry, dict)
+                and str((entry.get("identifier") or {}).get("id", "")).lower()
+                == THEME_EXTENSION_ID.lower()
+            )
+        ]
+        if len(kept) != len(entries):
+            atomic_write(registry, json.dumps(kept) + "\n", mode=0o644)
+    # The filtered registry stays as-is (other extensions may have been
+    # registered since); only the .obsolete marker is restored.
+    state.data.get("files", {}).pop(str(registry), None)
+    state.restore_file(extensions_dir / ".obsolete")
+
+
 def _settings_record(parsed: dict[str, Any], settings_existed: bool) -> dict[str, Any]:
     keys = (SETTINGS_THEME_KEY, SETTINGS_AUTODETECT_KEY)
     return {
@@ -607,6 +731,10 @@ def apply(
         return detail, warnings
 
     selected = theme_name(mode)
+    if not dry_run and _vscode_running():
+        # A running instance only scans extensions at startup; without a
+        # reload it cannot resolve the theme and may drop the setting.
+        warnings.append("Restart VS Code to load the Monet theme")
     for target in found:
         settings = target.settings
         existing = read_text(settings) or ""
@@ -638,6 +766,7 @@ def apply(
         for path, content in _extension_files(target, document):
             state.backup_file(path)
             atomic_write(path, content, mode=0o644)
+        _register_extension(target, state)
 
         if parse_ok:
             state.remember_original(
@@ -689,6 +818,8 @@ def reset(state: State, *, dry_run: bool = False) -> tuple[str, list[str]]:
         return "Would remove the Monet theme", []
 
     warnings: list[str] = []
+    for target in targets():
+        _unregister_extension(target, state)
     restored = 0
     for state_key in record_keys:
         settings = Path(state_key[len(STATE_PREFIX):])
