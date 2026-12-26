@@ -14,14 +14,14 @@ from .util import atomic_write, read_text
 _HEX_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 
 MODES = ("auto", "light", "dark")
-ENGINES = ("auto", "matugen", "builtin")
+ENGINES = ("builtin", "matugen")
 
 
 @dataclass
 class Config:
     mode: str = "auto"
     scheme: str = "tonal-spot"
-    engine: str = "auto"
+    engine: str = "builtin"
     seed: str = "auto"
     source_index: int = 0
     contrast: float = 0.0
@@ -33,6 +33,7 @@ class Config:
     apply_zed: bool = True
     apply_vscode: bool = True
     apply_firefox: bool = True
+    apply_text_editor: bool = True
     apply_shell: bool = True
     apply_gdm: bool = False
     sync_accent: bool = True
@@ -49,7 +50,8 @@ class Config:
         if self.scheme not in SCHEME_KEYS:
             self.scheme = "tonal-spot"
         if self.engine not in ENGINES:
-            self.engine = "auto"
+            # Includes legacy "auto" configs: the built-in engine is the default.
+            self.engine = "builtin"
         if self.seed != "auto" and not _HEX_RE.match(self.seed):
             self.seed = "auto"
         if self.seed != "auto":
@@ -64,6 +66,7 @@ class Config:
             "apply_zed",
             "apply_vscode",
             "apply_firefox",
+            "apply_text_editor",
             "apply_shell",
             "apply_gdm",
             "sync_accent",
