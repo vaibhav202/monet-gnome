@@ -7,7 +7,7 @@ from pathlib import Path
 
 APP_ID = "io.github.monetgnome.Monet"
 APP_NAME = "Monet"
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 
 _XDG_CONFIG = os.environ.get("XDG_CONFIG_HOME")
 _XDG_DATA = os.environ.get("XDG_DATA_HOME")
