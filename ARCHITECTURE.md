@@ -47,8 +47,8 @@ and portable app formats (Ptyxis, Zed, VS Code, Firefox).
         │   └────────────────────────┘              │
         │                                           ▼
         │                              Backends (backends.py, ordered)
-        │   gtk4 · gtk3 · ptyxis · zed · vscode · firefox · qt ·
-        │   flatpak · shell · accent-folders · gdm · accent
+        │   gtk4 · gtk3 · ptyxis · zed · vscode · firefox · text-editor ·
+        │   qt · flatpak · shell · accent-folders · gdm · accent
         │
         └── GDM backend ──► spool ──► systemd path unit ──► root helper
                                                    (gdm_helper.py)
@@ -69,12 +69,13 @@ and portable app formats (Ptyxis, Zed, VS Code, Firefox).
 
 1. **Seed**: from wallpaper color extraction (`extract.py`, k-means in
    OKLab, scaled to 80px) or a custom hex.
-2. **Provider**:
+2. **Provider** (built-in is the default; select matugen in settings):
    - *Built-in* (`palette.py`): calibrated OKLCH generator; scheme
      parameters, semantic tones and contrast coefficients tuned
      black-box against reference outputs.
-   - *Matugen* (`matugen.py`): external pinned binary (v4.2.0,
-     SHA-256 verified at install, never vendored); image-mode panics
+   - *Matugen* (`matugen.py`, optional): external pinned binary
+     (v4.2.0, SHA-256 verified, installed only with
+     `install.sh --with-matugen`, never vendored); image-mode panics
      fall back to seed-mode retry.
 3. **ThemeDocument**: normalizes either provider's roles into light +
    dark documents with `ui`, `terminal` and `syntax` token sets. App
@@ -88,6 +89,7 @@ and portable app formats (Ptyxis, Zed, VS Code, Firefox).
 | `gtk4` | GTK4/libadwaita | Marked CSS block in `~/.config/gtk-4.0` |
 | `gtk3` | GTK3 | CSS layer (legacy + modern token names) on bundled adw-gtk3 base (`data/themes`, LGPL-2.1, installed per-user at apply) |
 | `ptyxis`, `zed`, `vscode`, `firefox` | Apps | Native theme files; Firefox prefers Pywalfox when ready, CSS fallback otherwise |
+| `text-editor` | GNOME Text Editor | GtkSourceView light/dark schemes in the user styles dir + `style-scheme` setting |
 | `qt` | Qt apps | `environment.d` + user-manager env (`QT_QPA_PLATFORMTHEME=gtk3`) |
 | `flatpak` | Sandboxed apps | User overrides for GTK config dirs + Qt env |
 | `shell` | GNOME Shell | Stylesheet generated from the active system theme, loaded by Monet's per-user Shell extension (`shell_extension.py`, also active on lock screen) |
@@ -114,6 +116,9 @@ touching the system:
 - icon tarball members: no absolute/`..` paths, links or devices,
   per-file and total size caps, `index.theme` required;
 - dconf interface values: quotes/control characters rejected;
+- icon archive failures degrade to a warning (greeter falls back to
+  the default icons, Monet's icon-theme key stripped from dconf)
+  instead of failing the whole sync;
 - request IDs are content hashes, so concurrent GUI/daemon applies of
   the same theme confirm each other instead of racing.
 
