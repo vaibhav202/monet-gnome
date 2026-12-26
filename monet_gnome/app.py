@@ -42,8 +42,8 @@ SCHEME_DESCRIPTIONS = {
     "smart": "Best match for your wallpaper",
 }
 
-ENGINE_KEYS = ("auto", "matugen", "builtin")
-ENGINE_LABELS = ("Automatic", "matugen", "Built-in OKLCH")
+ENGINE_KEYS = ("builtin", "matugen")
+ENGINE_LABELS = ("Built-in", "matugen")
 
 SWITCH_CONFIG = (
     (
@@ -101,6 +101,12 @@ SWITCH_CONFIG = (
         "Theme Firefox",
     ),
     (
+        "apply_text_editor",
+        "text-editor",
+        "Text Editor",
+        "Theme the GNOME Text Editor",
+    ),
+    (
         "apply_shell",
         "shell",
         "GNOME Shell",
@@ -137,6 +143,7 @@ _SWITCH_CATEGORIES = {
     "apply_zed": "apps",
     "apply_vscode": "apps",
     "apply_firefox": "apps",
+    "apply_text_editor": "apps",
     "apply_shell": "system",
     "apply_gdm": "system",
     "sync_accent": "system",
@@ -396,7 +403,10 @@ class MonetWindow(Adw.ApplicationWindow):
         self.swatch_grid.set_column_homogeneous(True)
         self.swatch_grid.set_row_spacing(2)
         self.swatch_grid.set_column_spacing(4)
-        card.append(self.swatch_grid)
+        swatches = Gtk.Expander(label="Color codes")
+        swatches.set_expanded(False)
+        swatches.set_child(self.swatch_grid)
+        card.append(swatches)
 
         self.warning_label = Gtk.Label(xalign=0)
         self.warning_label.add_css_class("monet-preview-error")
@@ -405,43 +415,12 @@ class MonetWindow(Adw.ApplicationWindow):
         card.append(self.warning_label)
         return card
 
-    def _mini_window(self, mode: str) -> Gtk.Widget:
+    def _mini_preview(self, mode: str) -> Gtk.Widget:
+        # Content only, no window framing: heading, card and buttons are
+        # what actually carries the palette.
         prefix = f"mp-{mode}"
         window = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True)
         window.add_css_class(f"{prefix}-canvas")
-
-        # GNOME/libadwaita headerbar: centered title, one close button on
-        # the right (no traffic-light dots — this is a GNOME preview).
-        chrome = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
-        chrome.add_css_class(f"{prefix}-chrome")
-        spacer = Gtk.Box()
-        spacer.set_size_request(18, 18)
-        chrome.append(spacer)
-        chrome_title = Gtk.Label(label="Monet", hexpand=True)
-        chrome_title.add_css_class(f"{prefix}-chrome-title")
-        chrome_title.set_hexpand(True)
-        chrome_title.set_halign(Gtk.Align.CENTER)
-        chrome.append(chrome_title)
-        close_button = Gtk.Button(valign=Gtk.Align.CENTER, halign=Gtk.Align.CENTER)
-        close_button.add_css_class(f"{prefix}-close-button")
-        close_button.set_size_request(18, 18)
-        close_button.set_focusable(False)
-        close_icon = Gtk.Image.new_from_icon_name("window-close-symbolic")
-        close_icon.set_pixel_size(9)
-        close_button.set_child(close_icon)
-        chrome.append(close_button)
-        window.append(chrome)
-
-        body = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0, hexpand=True)
-        sidebar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, width_request=56)
-        sidebar.add_css_class(f"{prefix}-sidebar")
-        for index in range(4):
-            item = Gtk.Box()
-            item.add_css_class(f"{prefix}-side-item-active" if index == 0 else f"{prefix}-side-item")
-            item.set_halign(Gtk.Align.FILL if index == 0 else Gtk.Align.START)
-            item.set_size_request(-1, 4)
-            sidebar.append(item)
-        body.append(sidebar)
 
         main = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5, hexpand=True)
         main.add_css_class(f"{prefix}-main")
@@ -484,8 +463,7 @@ class MonetWindow(Adw.ApplicationWindow):
         buttons.append(icon_button)
         main.append(buttons)
 
-        body.append(main)
-        window.append(body)
+        window.append(main)
         return window
 
     def _build_tile(self, mode: str, label: str) -> Gtk.Widget:
@@ -503,7 +481,7 @@ class MonetWindow(Adw.ApplicationWindow):
         badge.set_visible(False)
         header.append(badge)
         tile.append(header)
-        tile.append(self._mini_window(mode))
+        tile.append(self._mini_preview(mode))
 
         self._tile_widgets[mode] = tile
         self._tile_badges[mode] = badge
@@ -744,17 +722,15 @@ class MonetWindow(Adw.ApplicationWindow):
         self.scheme_row.set_subtitle(SCHEME_DESCRIPTIONS.get(config.scheme, ""))
 
         version = self.matugen.version if self.matugen_available else None
-        if config.engine == "auto":
-            self.engine_row.set_subtitle("Automatic")
-        elif config.engine == "matugen":
+        if config.engine == "matugen":
             self.engine_row.set_subtitle(f"matugen {version}" if version else "Needs matugen")
         else:
             self.engine_row.set_subtitle("Built-in · works offline")
 
-        contrast_available = self.matugen_available and config.engine in ("auto", "matugen")
-        self.contrast_row.set_sensitive(contrast_available)
-        if not contrast_available:
-            self.contrast_row.set_subtitle("Only for matugen")
+        # Both engines implement contrast (builtin via calibrated
+        # per-role lightness shifts), so the row is always available.
+        self.contrast_row.set_sensitive(True)
+        self.contrast_row.set_subtitle("How much to increase contrast")
 
     def _on_mode_toggled(self, button: Gtk.ToggleButton, key: str) -> None:
         if self._updating:
@@ -1082,6 +1058,14 @@ class MonetWindow(Adw.ApplicationWindow):
         self._refresh_status_rows(reports=result.reports)
         if result.ok:
             self._toast(f"Applied {palette.scheme_label if palette else 'theme'} · {mode or result.mode}")
+            for report in result.reports:
+                icon_warning = next(
+                    (w for w in (report.warnings or []) if "Login-screen icons" in w),
+                    None,
+                )
+                if icon_warning:
+                    self._toast(icon_warning, timeout=6)
+                    break
         else:
             errors = [report for report in result.reports if not report.ok]
             first = errors[0] if errors else None
