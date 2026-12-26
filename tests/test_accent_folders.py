@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 import unittest
 
 from tests.common import reset_environment
@@ -14,6 +15,8 @@ SCHEMA = "org.gnome.desktop.interface"
 class AccentFolderTests(unittest.TestCase):
     def setUp(self) -> None:
         reset_environment()
+        shutil.rmtree(folder_icons.theme_dir(), ignore_errors=True)
+        shutil.rmtree(folder_icons.legacy_theme_dir(), ignore_errors=True)
         self.state = State()
 
     def test_available_on_adwaita_systems(self) -> None:
@@ -47,14 +50,15 @@ class AccentFolderTests(unittest.TestCase):
             self.assertLessEqual(colors.circular_hue_distance(hue2, accent_hue), 20.0)
 
     def test_apply_and_remove_roundtrip_inherits_previous_theme(self) -> None:
-        gsettings.set_string(SCHEMA, "icon-theme", "Papirus")
-        warnings = folder_icons.apply_theme(self.state, accent_hex="#f3bd6e")
+        gsettings.set_string(SCHEMA, "icon-theme", "Adwaita-dark")
+        applied, warnings = folder_icons.apply_theme(self.state, accent_hex="#f3bd6e")
+        self.assertTrue(applied)
         self.assertEqual(warnings, [])
         self.assertEqual(
             gsettings.get_string(SCHEMA, "icon-theme"), folder_icons.THEME_NAME
         )
         index = folder_icons.index_path().read_text(encoding="utf-8")
-        self.assertIn("Inherits=Papirus,hicolor", index)
+        self.assertIn("Inherits=Adwaita-dark,hicolor", index)
         self.assertIn("scalable/places", index)
         folder = folder_icons.theme_dir() / "scalable" / "places" / "folder.svg"
         self.assertTrue(folder.is_file())
@@ -74,9 +78,32 @@ class AccentFolderTests(unittest.TestCase):
 
         warnings = folder_icons.remove_theme(self.state)
         self.assertEqual(warnings, [])
+        self.assertEqual(gsettings.get_string(SCHEMA, "icon-theme"), "Adwaita-dark")
+        self.assertFalse(folder_icons.theme_dir().exists())
+        self.assertFalse(folder_icons.has_state(self.state))
+
+    def test_third_party_theme_is_left_alone(self) -> None:
+        gsettings.set_string(SCHEMA, "icon-theme", "Papirus")
+        applied, warnings = folder_icons.apply_theme(self.state, accent_hex="#f3bd6e")
+        self.assertFalse(applied)
+        self.assertEqual(warnings, [])
         self.assertEqual(gsettings.get_string(SCHEMA, "icon-theme"), "Papirus")
         self.assertFalse(folder_icons.theme_dir().exists())
         self.assertFalse(folder_icons.has_state(self.state))
+
+    def test_switching_away_from_adwaita_cleans_up(self) -> None:
+        gsettings.set_string(SCHEMA, "icon-theme", "Adwaita")
+        applied, _warnings = folder_icons.apply_theme(self.state, accent_hex="#f3bd6e")
+        self.assertTrue(applied)
+        # User (or a previous Monet version) leaves ours active over a
+        # third-party recorded original: applying must restore theirs.
+        self.state.data["original"][folder_icons.STATE_KEY] = "Papirus"
+        self.state.save()
+        applied, _warnings = folder_icons.apply_theme(self.state, accent_hex="#f3bd6e")
+        self.assertFalse(applied)
+        self.assertEqual(gsettings.get_string(SCHEMA, "icon-theme"), "Papirus")
+        self.assertFalse(folder_icons.theme_dir().exists())
+        self.assertNotIn(folder_icons.STATE_KEY, State().data["original"])
 
     def test_legacy_material_theme_is_migrated(self) -> None:
         legacy = folder_icons.legacy_theme_dir()
@@ -87,7 +114,8 @@ class AccentFolderTests(unittest.TestCase):
         gsettings.set_string(SCHEMA, "icon-theme", folder_icons.LEGACY_THEME_NAME)
         self.state.save()
 
-        warnings = folder_icons.apply_theme(self.state, accent_hex="#7ab648")
+        applied, warnings = folder_icons.apply_theme(self.state, accent_hex="#7ab648")
+        self.assertTrue(applied)
         self.assertEqual(warnings, [])
         self.assertFalse(legacy.exists())
         self.assertNotIn(
