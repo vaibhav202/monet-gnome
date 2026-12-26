@@ -14,6 +14,14 @@ class GtkCssTests(unittest.TestCase):
         css = gtk_css.render_gtk4_css(self.palette, "dark")
         roles = self.palette.dark
         self.assertIn("@define-color accent_bg_color " + roles["primary"], css)
+        # CSS-variable forms too: plain GTK4 stylesheets freeze --accent-*
+        # from their built-in blue at parse time (progress bars, links).
+        self.assertIn("--accent-bg-color: " + roles["primary"], css)
+        self.assertIn("--accent-fg-color: " + roles["on_primary"], css)
+        # Window-control buttons stay flat (no square button background
+        # behind the circled icon in plain GTK4 apps).
+        self.assertIn("windowcontrols > button", css)
+        self.assertIn("headerbar.default-decoration windowcontrols > button", css)
         self.assertIn("@define-color window_bg_color", css)
         self.assertIn("@define-color popover_bg_color", css)
         self.assertIn("@define-color sidebar_bg_color", css)
@@ -73,7 +81,12 @@ class GtkCssTests(unittest.TestCase):
                     "}",
                     css,
                 )
-                self.assertNotIn("color: #ffffff;", css)
+                # No literal-white knob/track in the switch rules (the
+                # --accent-fg-color variable legitimately resolves to
+                # white when on_primary is white).
+                switch_block = css[css.index("switch:checked {"):]
+                self.assertNotIn("color: #ffffff;", switch_block)
+                self.assertNotIn("background-color: #ffffff;", switch_block)
             # M3 pairing: the on-accent indicator stays readable on the accent.
             self.assertGreaterEqual(
                 colors.contrast_ratio(roles["on_primary"], roles["primary"]), 4.5
