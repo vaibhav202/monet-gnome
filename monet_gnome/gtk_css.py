@@ -177,6 +177,19 @@ switch:checked > slider {
 """
 
 
+_WINDOW_CONTROLS_TWEAKS = """\
+/* Window-control buttons are flat in libadwaita styling; the circle
+   belongs to the icon node only.  Without this, plain GTK4 apps using
+   adw-gtk3's port show the generic button background (a rounded square)
+   behind the circled icon. */
+windowcontrols > button,
+headerbar.default-decoration windowcontrols > button {
+  background: none;
+  box-shadow: none;
+}
+"""
+
+
 
 def render_gtk4_css(palette: Palette, mode: str) -> str:
     roles = palette.roles(mode)
@@ -186,8 +199,20 @@ def render_gtk4_css(palette: Palette, mode: str) -> str:
     ]
     for name, value in mapping.items():
         lines.append(f"@define-color {name} {value};")
+    # Stylesheets (libadwaita's own and adw-gtk3's GTK4 port) expose the
+    # accent as CSS variables frozen from their built-in default blue at
+    # parse time; redefining @accent_bg_color alone does not reach
+    # var()-based rules (progress bars, scales, links) in plain GTK4 apps.
+    lines.append("")
+    lines.append("/* Monet accent as CSS variables (see note above). */")
+    lines.append(":root {")
+    lines.append(f"  --accent-bg-color: {roles['primary']};")
+    lines.append(f"  --accent-fg-color: {roles['on_primary']};")
+    lines.append(f"  --accent-color: {roles['primary']};")
+    lines.append("}")
     css = "\n".join(lines) + "\n\n" + _GTK4_TAB_TWEAKS
     css += "\n" + _SWITCH_TWEAKS
+    css += "\n" + _WINDOW_CONTROLS_TWEAKS
     return css
 
 
