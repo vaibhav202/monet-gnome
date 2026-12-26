@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import apps, colors, firefox, folder_icons, gdm_helper, gsettings, gtk_css, paths, ptyxis, shell_extension, shell_theme, vscode, zed
+from . import apps, colors, firefox, folder_icons, gdm_helper, gsettings, gtk_css, paths, ptyxis, shell_extension, shell_theme, text_editor, vscode, zed
 from .config import Config
 from .palette import Palette
 from .state import State
@@ -463,6 +463,43 @@ class FirefoxBackend(Backend):
 
     def reset(self, state: State, dry_run: bool = False) -> BackendReport:
         detail, warnings = firefox.reset(state, dry_run=dry_run)
+        return BackendReport(self.key, self.title, "applied", detail, warnings)
+
+
+# ---------------------------------------------------------------------------
+# App theming: GNOME Text Editor
+
+
+class TextEditorBackend(Backend):
+    key = "text-editor"
+    title = "Text Editor"
+
+    def available(self) -> tuple[bool, str]:
+        return text_editor.available()
+
+    def apply(self, context: ApplyContext) -> BackendReport:
+        if not context.config.apply_text_editor:
+            if not text_editor.has_state(context.state):
+                return BackendReport(self.key, self.title, "skipped", "Disabled in settings")
+            detail, warnings = text_editor.reset(context.state, dry_run=context.dry_run)
+            return BackendReport(
+                self.key,
+                self.title,
+                "skipped",
+                f"Disabled in settings · {detail}",
+                warnings,
+            )
+        available, unavailable_detail = self.available()
+        if not available:
+            return BackendReport(self.key, self.title, "unavailable", unavailable_detail)
+        document = ThemeDocument.from_palette(context.palette)
+        detail, warnings = text_editor.apply(
+            document, context.state, mode=context.mode, dry_run=context.dry_run
+        )
+        return BackendReport(self.key, self.title, "applied", detail, warnings)
+
+    def reset(self, state: State, dry_run: bool = False) -> BackendReport:
+        detail, warnings = text_editor.reset(state, dry_run=dry_run)
         return BackendReport(self.key, self.title, "applied", detail, warnings)
 
 
@@ -1091,12 +1128,20 @@ class AccentFoldersBackend(Backend):
             ThemeDocument.from_palette(context.palette).mode(context.mode).ui["accent"]
         )
         try:
-            warnings = folder_icons.apply_theme(context.state, accent_hex=accent)
+            applied, warnings = folder_icons.apply_theme(context.state, accent_hex=accent)
         except OSError:
             # The daemon may be applying concurrently (its watcher echoes
             # settings changes); one retry settles the race.
-            warnings = folder_icons.apply_theme(context.state, accent_hex=accent)
+            applied, warnings = folder_icons.apply_theme(context.state, accent_hex=accent)
         context.state.save()
+        if not applied:
+            return BackendReport(
+                self.key,
+                self.title,
+                "skipped",
+                "Only for the default Adwaita icon theme",
+                warnings,
+            )
         return BackendReport(
             self.key,
             self.title,
@@ -1817,6 +1862,7 @@ BACKENDS: tuple[Backend, ...] = (
     ZedBackend(),
     VSCodeBackend(),
     FirefoxBackend(),
+    TextEditorBackend(),
     QtBackend(),
     FlatpakBackend(),
     ShellBackend(),
