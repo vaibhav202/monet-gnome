@@ -293,6 +293,24 @@ def _read_icon_archive(
     return name, _read_regular(directory / name, MAX_ICON_ARCHIVE_BYTES)
 
 
+ICON_WARNING = "Login-screen icons were not installed; the default icons will be used"
+
+
+def _try_read_icon_archive(
+    directory: Path, request: dict[str, Any], warnings: list[str]
+) -> tuple[str | None, bytes | None]:
+    """Read the icon archive, degrading to a warning instead of failing.
+
+    Theming must never stall because icons could not be packaged: the
+    greeter simply falls back to the default icon theme.
+    """
+    try:
+        return _read_icon_archive(directory, request)
+    except ValueError:
+        warnings.append(ICON_WARNING)
+        return None, None
+
+
 def _greeter_css(css: bytes, wallpaper_uri: str | None) -> bytes:
     """Append the login-screen background rule to the system stylesheet.
 
@@ -642,7 +660,12 @@ def _populate_spool(
     os.chmod(spool, 0o700)
     files = [*names, REQUEST_FILE]
     for name in files:
-        data = _read_regular(staging / name, MAX_WALLPAPER_BYTES)
+        if name == REQUEST_FILE:
+            # Written from the (possibly stripped) request dict, not copied,
+            # so a failed icon archive never leaves a dangling reference.
+            data = (json.dumps(request, sort_keys=True) + "\n").encode("utf-8")
+        else:
+            data = _read_regular(staging / name, MAX_WALLPAPER_BYTES)
         destination = spool / name
         _atomic_write(destination, data, 0o600)
         if uid is not None:
@@ -684,19 +707,22 @@ def apply_from(
     request_id = str(request.get("id") or "")
     css_name, css = _read_css(staging, request)
     wallpaper_name, wallpaper = _read_wallpaper(staging, request)
-    icon_name, icon_archive = _read_icon_archive(staging, request)
-
     warnings: list[str] = []
+    icon_name, icon_archive = _try_read_icon_archive(staging, request, warnings)
+
     wallpaper_uri = _install_theme(root, css, wallpaper_name, wallpaper)
     if icon_archive is not None:
         try:
             _install_system_icons(root, icon_archive, _request_icon_theme(request))
-        except ValueError as error:
-            warnings.append(str(error))
+        except ValueError:
+            warnings.append(ICON_WARNING)
             icon_name = None
     else:
         _remove_system_icons(root)
-    _write_dconf(root, wallpaper_uri, _clean_interface(request.get("interface")))
+    interface = _clean_interface(request.get("interface"))
+    if icon_archive is None and interface.get("icon-theme") in KNOWN_ICON_THEMES:
+        interface.pop("icon-theme", None)
+    _write_dconf(root, wallpaper_uri, interface)
     refresh_warning = _refresh_gdm_config(root)
     if refresh_warning:
         warnings.append(refresh_warning)
@@ -708,6 +734,8 @@ def apply_from(
             + ([wallpaper_name] if wallpaper_name else [])
             + ([icon_name] if icon_name else [])
         )
+        request["icons"] = icon_name
+        request["icon_theme"] = _request_icon_theme(request) if icon_name else None
         _populate_spool(root, staging, request, uid, gid, names)
         auto_sync, service_warnings = _install_service(root)
         warnings.extend(service_warnings)
@@ -756,17 +784,36 @@ def sync_spool(*, root: Path = Path("/")) -> dict[str, Any]:
     try:
         _, css = _read_css(spool, request)
         wallpaper_name, wallpaper = _read_wallpaper(spool, request)
-        _, icon_archive = _read_icon_archive(spool, request)
         warnings: list[str] = []
+        _, icon_archive = _try_read_icon_archive(spool, request, warnings)
         wallpaper_uri = _install_theme(root, css, wallpaper_name, wallpaper)
+        icons_ok = icon_archive is not None
         if icon_archive is not None:
             try:
                 _install_system_icons(root, icon_archive, _request_icon_theme(request))
-            except ValueError as error:
-                warnings.append(str(error))
+            except ValueError:
+                warnings.append(ICON_WARNING)
+                icons_ok = False
         else:
             _remove_system_icons(root)
-        _write_dconf(root, wallpaper_uri, _clean_interface(request.get("interface")))
+        if not icons_ok and request.get("icons"):
+            # Strip the dangling reference so later syncs stay clean.
+            request["icons"] = None
+            request["icon_theme"] = None
+            _atomic_write(
+                spool / REQUEST_FILE,
+                json.dumps(request, sort_keys=True) + "\n",
+                0o600,
+            )
+            try:
+                owner = spool.stat()
+                os.chown(spool / REQUEST_FILE, owner.st_uid, owner.st_gid)
+            except OSError:
+                pass
+        interface = _clean_interface(request.get("interface"))
+        if not icons_ok and interface.get("icon-theme") in KNOWN_ICON_THEMES:
+            interface.pop("icon-theme", None)
+        _write_dconf(root, wallpaper_uri, interface)
         refresh_warning = _refresh_gdm_config(root)
         if refresh_warning:
             warnings.append(refresh_warning)
