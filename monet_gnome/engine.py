@@ -164,7 +164,7 @@ class Engine:
         index = max(0, int(index))
 
         matugen: MatugenEngine | None = None
-        if engine_choice in ("auto", "matugen"):
+        if engine_choice == "matugen":
             matugen = _get_matugen()
             if not matugen.available:
                 if engine_choice == "matugen" or strict_engine:
@@ -232,7 +232,7 @@ class Engine:
         """List candidate wallpaper colors using whichever engine is available."""
         mode = mode or resolve_mode(config)
         engine_choice = config.engine
-        if engine_choice in ("auto", "matugen"):
+        if engine_choice == "matugen":
             matugen = _get_matugen()
             if matugen.available:
                 wallpaper = self._wallpaper_for(config, mode)
