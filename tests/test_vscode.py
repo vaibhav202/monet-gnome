@@ -28,6 +28,9 @@ SETTINGS_FIXTURE = (
 class VSCodeTests(unittest.TestCase):
     def setUp(self) -> None:
         reset_environment()
+        running = mock.patch.object(vscode, "_vscode_running", return_value=False)
+        running.start()
+        self.addCleanup(running.stop)
         palette = build_builtin_palette(
             "#3584e4", "expressive", ["#3584e4", "#7a3e9d"], 1
         )
@@ -228,6 +231,66 @@ class VSCodeTests(unittest.TestCase):
         self.assertFalse(vscode.has_state(self.state))
         self.assertEqual(State().data["original"], {})
         self.assertEqual(State().data["files"], {})
+
+    def test_apply_registers_extension_and_clears_obsolete(self) -> None:
+        target = self._target()
+        target.extensions.mkdir(parents=True, exist_ok=True)
+        other = {
+            "identifier": {"id": "someone.other", "uuid": "11111111-1111-1111-1111-111111111111"},
+            "version": "2.0.0",
+            "relativeLocation": "someone.other-2.0.0",
+        }
+        (target.extensions / "extensions.json").write_text(
+            json.dumps([other]), encoding="utf-8"
+        )
+        (target.extensions / ".obsolete").write_text(
+            json.dumps({vscode.THEME_DIR_NAME: True}), encoding="utf-8"
+        )
+
+        _detail, warnings = vscode.apply(self.document, self.state, mode="dark")
+        self.assertEqual(warnings, [])
+
+        entries = json.loads(
+            (target.extensions / "extensions.json").read_text(encoding="utf-8")
+        )
+        by_id = {e["identifier"]["id"]: e for e in entries}
+        self.assertIn("someone.other", by_id)
+        self.assertIn(vscode.THEME_EXTENSION_ID, by_id)
+        monet = by_id[vscode.THEME_EXTENSION_ID]
+        self.assertEqual(monet["relativeLocation"], vscode.THEME_DIR_NAME)
+        self.assertEqual(monet["version"], vscode.THEME_VERSION)
+        obsolete = json.loads(
+            (target.extensions / ".obsolete").read_text(encoding="utf-8")
+        )
+        self.assertNotIn(vscode.THEME_DIR_NAME, obsolete)
+
+        # Re-applying keeps a single, stable entry.
+        uuid_before = monet["identifier"]["uuid"]
+        vscode.apply(self.document, self.state, mode="dark")
+        entries = json.loads(
+            (target.extensions / "extensions.json").read_text(encoding="utf-8")
+        )
+        monet_entries = [
+            e for e in entries
+            if e["identifier"]["id"] == vscode.THEME_EXTENSION_ID
+        ]
+        self.assertEqual(len(monet_entries), 1)
+        self.assertEqual(monet_entries[0]["identifier"]["uuid"], uuid_before)
+
+        vscode.reset(self.state)
+        entries = json.loads(
+            (target.extensions / "extensions.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual([e["identifier"]["id"] for e in entries], ["someone.other"])
+        obsolete = json.loads(
+            (target.extensions / ".obsolete").read_text(encoding="utf-8")
+        )
+        self.assertTrue(obsolete.get(vscode.THEME_DIR_NAME))
+
+    def test_apply_warns_when_vscode_is_running(self) -> None:
+        with mock.patch.object(vscode, "_vscode_running", return_value=True):
+            _detail, warnings = vscode.apply(self.document, self.state, mode="dark")
+        self.assertTrue(any("Restart VS Code" in item for item in warnings))
 
     def test_apply_creates_files_and_reset_removes_them(self) -> None:
         target = self._target()
