@@ -145,6 +145,7 @@ class _E2EBase(unittest.TestCase):
             "qt": "applied" if config.apply_qt else "skipped",
             "flatpak": "applied" if config.apply_flatpak else "skipped",
             "shell": "applied" if config.apply_shell else "skipped",
+            "text-editor": "applied" if config.apply_text_editor else "skipped",
             "accent-folders": "applied" if config.accent_folders else "skipped",
             "gdm": "applied" if config.apply_gdm else "skipped",
             "accent": "applied" if config.sync_accent else "skipped",
@@ -421,26 +422,21 @@ class AllVariantsE2ETests(_E2EBase):
                     self.assert_full_apply(result, config, mode, expected_engine="matugen")
                     self.assertEqual(result.palette.seed, "#3584e4")
 
-    def test_auto_engine_uses_matugen_or_falls_back(self) -> None:
+    def test_default_engine_is_builtin_and_matugen_is_strict(self) -> None:
         config = Config(
-            engine="auto", scheme="expressive", mode="light", seed="#3584e4", apply_flatpak=False
+            scheme="expressive", mode="light", seed="#3584e4", apply_flatpak=False
         )
+        self.assertEqual(config.engine, "builtin")
         result = Engine().apply(config=config, save=True)
         self.assertTrue(result.ok)
-        expected = "matugen" if MatugenEngine().available else "builtin"
-        self.assertEqual(result.palette.engine, expected)
-        if expected == "builtin":
-            self.assertTrue(
-                any("matugen was not found" in warning for warning in result.warnings),
-                result.warnings,
-            )
+        self.assertEqual(result.palette.engine, "builtin")
 
         with mock.patch("monet_gnome.engine._get_matugen", return_value=_MissingMatugen()):
             reset_environment()
+            # Built-in (default) never consults matugen.
             result = Engine().apply(config=config, save=True)
             self.assertTrue(result.ok)
             self.assertEqual(result.palette.engine, "builtin")
-            self.assertTrue(any("not found" in warning for warning in result.warnings))
             strict = Engine().apply(
                 config=Config(engine="matugen", seed="#3584e4", mode="light"), dry_run=True
             )
@@ -452,7 +448,6 @@ class AllVariantsE2ETests(_E2EBase):
             result = Engine().apply(config=config, save=True)
             self.assertTrue(result.ok)
             self.assertEqual(result.palette.engine, "builtin")
-            self.assertTrue(any("matugen failed" in warning for warning in result.warnings))
             strict = Engine().apply(
                 config=Config(engine="matugen", seed="#3584e4", mode="light"), dry_run=True
             )
@@ -887,6 +882,7 @@ class OptionsE2ETests(_E2EBase):
                     "qt": "applied",
                     "flatpak": "applied",
                     "shell": "applied",
+                    "text-editor": "applied",
                     "accent-folders": "applied",
                     "gdm": "skipped",
                     "accent": "applied",
