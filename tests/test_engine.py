@@ -64,6 +64,7 @@ class EngineFlowTests(unittest.TestCase):
                 "qt": "applied",
                 "flatpak": "skipped",
                 "shell": "applied",
+                "text-editor": "applied",
                 "accent-folders": "applied",
                 "gdm": "skipped",
                 "accent": "applied",
@@ -206,6 +207,7 @@ class EngineFlowTests(unittest.TestCase):
         config.apply_firefox = False
         config.apply_qt = False
         config.apply_shell = False
+        config.apply_text_editor = False
         config.accent_folders = False
         config.sync_accent = False
         second = Engine().apply(config=config, save=True)
@@ -223,6 +225,7 @@ class EngineFlowTests(unittest.TestCase):
                 "qt": "skipped",
                 "flatpak": "skipped",
                 "shell": "skipped",
+                "text-editor": "skipped",
                 "accent-folders": "skipped",
                 "gdm": "skipped",
                 "accent": "skipped",
@@ -430,28 +433,26 @@ class PaletteSelectionTests(unittest.TestCase):
         clamped = engine.build_palette(auto, "dark")
         self.assertEqual(clamped.source_index, len(clamped.source_colors) - 1)
 
-    def test_missing_matugen_falls_back_with_warning(self) -> None:
+    def test_missing_matugen_errors_only_when_selected(self) -> None:
         class Missing:
             available = False
             version = None
             binary = None
 
         with mock.patch("monet_gnome.engine._get_matugen", return_value=Missing()):
-            warnings: list[str] = []
-            config = Config(engine="auto", seed="#ff5500", mode="light")
-            palette = Engine().build_palette(config, "light", warnings=warnings)
-            self.assertEqual(palette.engine, "builtin")
-            self.assertTrue(any("not found" in warning for warning in warnings), warnings)
-
-            config.engine = "matugen"
+            config = Config(engine="matugen", seed="#ff5500", mode="light")
             with self.assertRaises(PaletteError):
                 Engine().build_palette(config, "light")
 
             config.engine = "builtin"
-            warnings.clear()
+            warnings: list[str] = []
             palette = Engine().build_palette(config, "light", warnings=warnings)
             self.assertEqual(palette.engine, "builtin")
             self.assertEqual(warnings, [])
+
+    def test_legacy_auto_engine_migrates_to_builtin(self) -> None:
+        self.assertEqual(Config(engine="auto").validate().engine, "builtin")
+        self.assertEqual(Config().engine, "builtin")
 
     def test_failing_matugen_falls_back_or_errors(self) -> None:
         class Failing:
@@ -466,17 +467,16 @@ class PaletteSelectionTests(unittest.TestCase):
                 raise MatugenError("generation exploded")
 
         with mock.patch("monet_gnome.engine._get_matugen", return_value=Failing()):
-            config = Config(engine="auto", mode="dark")
+            config = Config(engine="matugen", mode="dark")
+            with self.assertRaises(PaletteError):
+                Engine().build_palette(config, "dark")
+
+            # The built-in engine never touches matugen.
+            config.engine = "builtin"
             warnings: list[str] = []
             palette = Engine().build_palette(config, "dark", warnings=warnings)
             self.assertEqual(palette.engine, "builtin")
-            self.assertTrue(any("generation exploded" in warning for warning in warnings), warnings)
-
-            with self.assertRaises(PaletteError):
-                Engine().build_palette(config, "dark", strict_engine=True)
-            config.engine = "matugen"
-            with self.assertRaises(PaletteError):
-                Engine().build_palette(config, "dark")
+            self.assertEqual(warnings, [])
 
     def test_wallpaper_setting_resolution(self) -> None:
         self.assertEqual(uri_to_path("file:///tmp/a%20b.png"), Path("/tmp/a b.png"))
@@ -666,6 +666,12 @@ class Gtk3ThemeChoiceTests(unittest.TestCase):
             installed = paths.DATA_HOME / "themes" / name / "gtk-3.0" / "gtk.css"
             self.assertTrue(installed.is_file(), name)
             self.assertTrue(backends._theme_exists(name), name)
+            # gtk-4.0 sheet ships too: without it plain GTK4 apps fall
+            # back to a bare light theme in dark mode.
+            self.assertTrue(
+                (paths.DATA_HOME / "themes" / name / "gtk-4.0" / "gtk.css").is_file(),
+                name,
+            )
 
 
 class QtBackendTests(unittest.TestCase):
