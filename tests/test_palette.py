@@ -269,6 +269,22 @@ class MatugenOptionalTests(unittest.TestCase):
         high = self.matugen.generate(seed="#3584e4", scheme="tonal-spot", mode="dark", contrast=0.8)
         self.assertNotEqual(normal.dark, high.dark)
 
+    def test_builtin_contrast_changes_palette(self) -> None:
+        normal = build_builtin_palette("#3584e4", "tonal-spot", contrast=0.0)
+        high = build_builtin_palette("#3584e4", "tonal-spot", contrast=1.0)
+        low = build_builtin_palette("#3584e4", "tonal-spot", contrast=-1.0)
+        self.assertNotEqual(normal.dark, high.dark)
+        self.assertNotEqual(normal.dark, low.dark)
+        self.assertNotEqual(high.dark, low.dark)
+        # Positive contrast widens on-surface separation in both modes.
+        for mode, roles in (("dark", "dark"), ("light", "light")):
+            normal_roles = normal.roles(mode)
+            high_roles = high.roles(mode)
+            self.assertGreater(
+                colors.contrast_ratio(high_roles["on_surface"], high_roles["surface"]),
+                colors.contrast_ratio(normal_roles["on_surface"], normal_roles["surface"]),
+            )
+
     def test_wallpaper_source_colors_and_indices(self) -> None:
         from tests.common import WALLPAPER
 
