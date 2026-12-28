@@ -41,6 +41,10 @@ class PreviewTests(unittest.TestCase):
             "monet-preview-hint",
         ):
             self.assertIn(f".{name}", preview.APP_CSS)
+        # The preview error label follows the palette's legible warning color
+        # instead of hardcoded Adwaita yellow.
+        self.assertIn("color: @warning_color;", preview.APP_CSS)
+        self.assertNotIn("#e5a50a", preview.APP_CSS)
 
     def test_swatch_entries_follow_display_order(self) -> None:
         entries = preview.swatch_entries(self.palette.dark)
