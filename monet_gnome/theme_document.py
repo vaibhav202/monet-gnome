@@ -235,7 +235,7 @@ def _syntax_tokens(roles: dict[str, str]) -> dict[str, str]:
         "parameter": roles["on_surface_variant"],
         "property": roles["on_surface_variant"],
         "operator": roles["on_surface_variant"],
-        "punctuation": roles["outline"],
+        "punctuation": roles["on_surface_variant"],
         "tag": roles["primary"],
         "attribute": roles["secondary"],
         "heading": roles["primary"],
