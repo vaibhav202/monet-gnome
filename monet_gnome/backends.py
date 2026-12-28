@@ -1223,15 +1223,31 @@ GDM_SYNC_TIMEOUT = 60.0
 GDM_HELPER_TIMEOUT = 300.0
 
 
-def _gdm_present() -> bool:
-    if not Path("/usr/share/gdm/dconf").is_dir():
-        return False
-    if not Path("/usr/share/gdm/generate-config").is_file():
-        return False
-    return any(
-        Path(candidate).is_file()
+def _gdm_present(root: Path = Path("/")) -> bool:
+    """Detect an installed GDM display manager on any distribution.
+
+    The package is ``gdm3`` on Debian/Ubuntu but ``gdm`` on Fedora/RHEL, and
+    the binary can live at any of several paths, so detect the binary rather
+    than a package name.  GDM configuration layout varies by distribution:
+    Debian/Ubuntu provide ``/usr/share/gdm/dconf`` plus
+    ``/usr/share/gdm/generate-config``, while Fedora/RHEL use
+    ``/etc/gdm/custom.conf`` and the dconf profile at
+    ``/usr/share/dconf/profile/gdm``.  Any of these, together with the
+    binary, is sufficient to consider GDM present.
+    """
+    if not any(
+        (root / candidate.lstrip("/")).is_file()
         for candidate in ("/usr/sbin/gdm3", "/usr/sbin/gdm", "/usr/bin/gdm")
-    )
+    ):
+        return False
+    candidates = [
+        "/usr/share/gdm/dconf",
+        "/usr/share/gdm/generate-config",
+        "/etc/gdm/custom.conf",
+        "/usr/share/dconf/profile/gdm",
+        "/usr/share/gdm/greeter-dconf-defaults",
+    ]
+    return any((root / candidate.lstrip("/")).exists() for candidate in candidates)
 
 
 def _gdm_helper_command() -> list[str] | None:
@@ -1722,7 +1738,7 @@ class GdmBackend(Backend):
 
     def available(self) -> tuple[bool, str]:
         if not _gdm_present():
-            return False, "GDM (gdm3) is not installed"
+            return False, "GDM is not installed"
         template_ok, detail = shell_theme.available()
         if not template_ok:
             return False, detail
