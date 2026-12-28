@@ -146,6 +146,10 @@ def reset_environment() -> None:
         "mozilla",
     ):
         shutil.rmtree(paths.CONFIG_HOME / name, ignore_errors=True)
+    try:
+        (paths.CONFIG_HOME / "kdeglobals").unlink()
+    except FileNotFoundError:
+        pass
     # Home-relative app files (extensions, Firefox profiles, Flatpak/Snap data).
     shutil.rmtree(HOME_DIR, ignore_errors=True)
     HOME_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -154,6 +158,7 @@ def reset_environment() -> None:
     shutil.rmtree(shell_extension.extension_dir(), ignore_errors=True)
     # App themes generated under the user's XDG data directory.
     shutil.rmtree(paths.DATA_HOME / "org.gnome.Ptyxis", ignore_errors=True)
+    shutil.rmtree(paths.DATA_HOME / "color-schemes", ignore_errors=True)
     paths.ensure_directories()
 
     # Deterministic app fixtures so backend tests do not depend on host apps:
