@@ -23,6 +23,30 @@ class FirefoxTests(unittest.TestCase):
         self.document = ThemeDocument.from_palette(palette)
         self.state = State()
 
+    @staticmethod
+    def _contrast(first: str, second: str) -> float:
+        def channel(value: int) -> float:
+            value /= 255.0
+            return (
+                value / 12.92
+                if value <= 0.04045
+                else ((value + 0.055) / 1.055) ** 2.4
+            )
+
+        def luminance(hex_color: str) -> float:
+            red, green, blue = (
+                int(hex_color[i : i + 2], 16) for i in (1, 3, 5)
+            )
+            return (
+                0.2126 * channel(red)
+                + 0.7152 * channel(green)
+                + 0.0722 * channel(blue)
+            )
+
+        first_lum, second_lum = luminance(first), luminance(second)
+        higher, lower = max(first_lum, second_lum), min(first_lum, second_lum)
+        return (higher + 0.05) / (lower + 0.05)
+
     def _base(self):
         return HOME_DIR / ".mozilla" / "firefox"
 
@@ -157,6 +181,36 @@ class FirefoxTests(unittest.TestCase):
         self.assertIn(".customize-menu {", content)
         self.assertIn("moz-card {", content)
         self.assertNotEqual(chrome, content)
+
+    def test_selected_accent_pair_matches_material_on_accent(self) -> None:
+        chrome = firefox.render_user_chrome(self.document)
+        tokens = firefox._token_map()
+        self.assertEqual(
+            tokens["--color-accent-primary-selected"], "var(--monet-accent)"
+        )
+        self.assertEqual(
+            tokens["--text-color-accent-primary-selected"],
+            "var(--monet-on-accent)",
+        )
+        self.assertIn(
+            "--color-accent-primary-selected: var(--monet-accent) !important;",
+            chrome,
+        )
+        self.assertIn(
+            "--text-color-accent-primary-selected: "
+            "var(--monet-on-accent) !important;",
+            chrome,
+        )
+        self.assertNotIn(
+            "--color-accent-primary-selected: "
+            "var(--monet-accent-container) !important;",
+            chrome,
+        )
+        for theme in (self.document.light, self.document.dark):
+            self.assertGreaterEqual(
+                self._contrast(theme.ui["accent"], theme.ui["on_accent"]),
+                4.5,
+            )
 
     def test_generated_declarations_carry_important(self) -> None:
         # Every declaration must win against Firefox's author-origin rules,
