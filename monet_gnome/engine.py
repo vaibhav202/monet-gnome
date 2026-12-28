@@ -266,6 +266,12 @@ class Engine:
         if not gsettings.has_key(INTERFACE_SCHEMA, key):
             return
         if config.mode == "auto":
+            # In auto mode Monet follows the system's light/dark preference.
+            # If an explicit light/dark apply previously saved the original
+            # color-scheme, restore it once when switching back to auto and
+            # consume it so subsequent auto applies never override the
+            # system setting (which would force dark after the user picks
+            # light, e.g. Ptyxis showing the wrong variant).
             if key in state.data["original"]:
                 original = state.data["original"].pop(key)
                 if isinstance(original, str) and original:
