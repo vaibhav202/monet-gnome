@@ -277,11 +277,13 @@ else
     if [ -n "$PKG_MANAGER" ] && command -v pkexec >/dev/null 2>&1 && { [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; }; then
         echo "Installing gnome-shell-extensions via pkexec ($PKG_MANAGER; administrator approval may pop up)…"
         if [ "$PKG_MANAGER" = "pacman" ]; then
-            timeout 300 pkexec "$PKG_MANAGER" -S --noconfirm --needed gnome-shell-extensions >/dev/null 2>&1 \
-                || echo "note: could not install gnome-shell-extensions; install it manually later if you want instant in-session Shell theming."
+            INSTALL_ERROR="$(timeout 300 pkexec "$PKG_MANAGER" -S --noconfirm --needed gnome-shell-extensions 2>&1)" || true
         else
-            timeout 300 pkexec "$PKG_MANAGER" install -y gnome-shell-extensions >/dev/null 2>&1 \
-                || echo "note: could not install gnome-shell-extensions; install it manually later if you want instant in-session Shell theming."
+            INSTALL_ERROR="$(timeout 300 pkexec "$PKG_MANAGER" install -y gnome-shell-extensions 2>&1)" || true
+        fi
+        if [ -n "$INSTALL_ERROR" ]; then
+            echo "note: could not install gnome-shell-extensions via $PKG_MANAGER; install it manually later if you want instant in-session Shell theming."
+            echo "      $INSTALL_ERROR" | tail -n 1
         fi
     elif [ -n "$PKG_MANAGER" ]; then
         echo "       Install it with: sudo $PKG_MANAGER install gnome-shell-extensions"
