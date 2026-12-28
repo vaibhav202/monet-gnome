@@ -657,6 +657,7 @@ def _write_dconf(
     wallpaper_uri: str | None,
     interface: dict[str, str] | None = None,
 ) -> None:
+    # Debian/Ubuntu: GDM reads drop-ins from /usr/share/gdm/dconf/.
     dconf_dir = _p(root, DCONF_DIR)
     try:
         dconf_dir.mkdir(parents=True, exist_ok=True)
@@ -664,6 +665,18 @@ def _write_dconf(
         if not dconf_dir.is_dir():
             raise RuntimeError(f"GDM dconf directory not found: {DCONF_DIR}")
     _atomic_write(_p(root, DCONF_FILE), dconf_text(wallpaper_uri, interface), 0o644)
+
+    # Fedora/RHEL: GDM's dconf profile uses system-db:gdm, which reads from
+    # /etc/dconf/db/gdm.d/.  Mirror the file there so Fedora's GDM picks it up.
+    fedora_dir = _p(root, "/etc/dconf/db/gdm.d")
+    try:
+        fedora_dir.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+    else:
+        _atomic_write(
+            fedora_dir / "91-monet-gnome", dconf_text(wallpaper_uri, interface), 0o644
+        )
 
 
 def _refresh_gdm_config(root: Path) -> str:
@@ -685,6 +698,21 @@ def _refresh_gdm_config(root: Path) -> str:
         try:
             result = subprocess.run(
                 [str(runtime_config), "dconf-update"],
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError) as error:
+            return f"could not refresh GDM dconf: {error}"
+        if result.returncode == 0:
+            return ""
+    # Fedora: dconf update compiles the system-db:gdm database from
+    # /etc/dconf/db/gdm.d/ where we mirrored the drop-in above.
+    if shutil.which("dconf"):
+        try:
+            result = subprocess.run(
+                ["dconf", "update"],
                 capture_output=True,
                 text=True,
                 timeout=60,
