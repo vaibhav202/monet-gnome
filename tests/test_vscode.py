@@ -24,6 +24,174 @@ SETTINGS_FIXTURE = (
     "}\n"
 )
 
+# Visible keys present in VS Code's bundled default themes that the Monet
+# extension did not originally map; all must stay covered.
+DEFAULT_THEME_UNION_KEYS = frozenset(
+    """
+    actionBar.toggledBackground
+    activityBar.activeBackground
+    activityBar.activeFocusBorder
+    activityBarTop.activeBorder
+    activityBarTop.inactiveForeground
+    activityErrorBadge.background
+    activityErrorBadge.foreground
+    activityWarningBadge.background
+    activityWarningBadge.foreground
+    agentStatusIndicator.background
+    agents.background
+    agentsBadge.background
+    agentsBadge.foreground
+    agentsChatInput.background
+    agentsChatInput.border
+    agentsChatInput.focusBorder
+    agentsChatInput.foreground
+    agentsChatInput.placeholderForeground
+    agentsGradient.tintColor
+    agentsNewSessionButton.background
+    agentsNewSessionButton.border
+    agentsNewSessionButton.foreground
+    agentsNewSessionButton.hoverBackground
+    agentsPanel.background
+    agentsPanel.border
+    agentsPanel.foreground
+    agentsUnreadBadge.background
+    agentsUnreadBadge.foreground
+    breadcrumb.activeSelectionForeground
+    breadcrumb.background
+    breadcrumb.focusForeground
+    breadcrumb.foreground
+    breadcrumbPicker.background
+    browser.border
+    button.border
+    button.secondaryBorder
+    charts.blue
+    charts.foreground
+    charts.green
+    charts.lines
+    charts.orange
+    charts.purple
+    charts.red
+    charts.yellow
+    chat.editedFileForeground
+    chat.inputWorkingBorderColor1
+    chat.requestBubbleBackground
+    chat.requestBubbleHoverBackground
+    chat.slashCommandBackground
+    chat.slashCommandForeground
+    chat.thinkingShimmer
+    checkbox.background
+    checkbox.border
+    checkbox.foreground
+    commandCenter.activeBackground
+    commandCenter.activeBorder
+    commandCenter.activeForeground
+    commandCenter.background
+    commandCenter.border
+    commandCenter.foreground
+    confetti.color1
+    confetti.color2
+    confetti.color3
+    confetti.color4
+    confetti.color5
+    confetti.color6
+    diffEditor.unchangedRegionBackground
+    dropdown.listBackground
+    editor.findMatchBorder
+    editor.placeholder.foreground
+    editor.rangeHighlightBackground
+    editorCodeLens.foreground
+    editorCommentsWidget.rangeActiveBackground
+    editorCommentsWidget.rangeBackground
+    editorGroupHeader.connectedTabsBackground
+    editorOverviewRuler.addedForeground
+    editorOverviewRuler.deletedForeground
+    editorOverviewRuler.errorForeground
+    editorOverviewRuler.findMatchForeground
+    editorOverviewRuler.modifiedForeground
+    editorOverviewRuler.warningForeground
+    editorStickyScroll.background
+    editorStickyScroll.border
+    editorStickyScroll.shadow
+    editorStickyScrollHover.background
+    editorSuggestWidget.focusOutline
+    editorSuggestWidget.selectedForeground
+    editorSuggestWidget.selectedIconForeground
+    extensionButton.prominentBackground
+    extensionButton.prominentForeground
+    extensionButton.prominentHoverBackground
+    inlineChat.border
+    inputValidation.errorForeground
+    inputValidation.infoForeground
+    inputValidation.warningForeground
+    keybindingLabel.foreground
+    list.activeSelectionIconForeground
+    list.focusAndSelectionOutline
+    list.invalidItemForeground
+    menu.selectionBorder
+    minimapSlider.activeBackground
+    minimapSlider.background
+    minimapSlider.hoverBackground
+    modernActivityBar.border
+    modernActivityBarItem.activeBackground
+    modernActivityBarItem.activeForeground
+    modernActivityBarItem.hoverBackground
+    modernActivityBarItem.hoverForeground
+    notebook.cellBorderColor
+    notebook.selectedCellBackground
+    notificationLink.foreground
+    notificationToast.border
+    panelSectionHeader.border
+    panelStickyScroll.shadow
+    ports.iconRunningProcessForeground
+    quickInputList.focusHighlightForeground
+    quickInputList.focusIconForeground
+    searchEditor.textInputBorder
+    settings.dropdownBackground
+    settings.dropdownBorder
+    settings.headerForeground
+    settings.modifiedItemIndicator
+    settings.numberInputBorder
+    settings.textInputBorder
+    sideBarStickyScroll.shadow
+    statusBar.focusBorder
+    statusBar.inactiveBackground
+    statusBar.noFolderForeground
+    statusBarItem.compactHoverBackground
+    statusBarItem.errorBackground
+    statusBarItem.errorHoverBackground
+    statusBarItem.focusBorder
+    statusBarItem.hoverForeground
+    statusBarItem.prominentBackground
+    statusBarItem.prominentForeground
+    statusBarItem.prominentHoverBackground
+    statusBarItem.prominentHoverForeground
+    statusBarItem.remoteHoverBackground
+    statusBarItem.remoteHoverForeground
+    surface.background
+    surface.border
+    surface.foreground
+    tab.activeBorder
+    tab.divider
+    tab.hoverForeground
+    tab.selectedBackground
+    tab.selectedBorderTop
+    tab.selectedForeground
+    tab.unfocusedActiveBackground
+    tab.unfocusedActiveBorder
+    tab.unfocusedHoverBackground
+    tab.unfocusedInactiveBackground
+    tab.unfocusedInactiveForeground
+    terminal.tab.activeBorder
+    textCodeBlock.background
+    textPreformat.background
+    textSeparator.foreground
+    toolbar.activeBackground
+    toolbar.hoverBackground
+    welcomePage.progress.foreground
+    widget.border
+    """.split()
+)
+
 
 class VSCodeTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -106,10 +274,48 @@ class VSCodeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             vscode.render_theme(self.document, "sepia")
 
+    def test_colors_cover_default_theme_keys_and_palette_transparency(self) -> None:
+        transparent_keys = (
+            "editor.lineHighlightBorder",
+            "editorStickyScroll.shadow",
+            "panelStickyScroll.shadow",
+            "sideBarStickyScroll.shadow",
+            "browser.border",
+            "inlineChat.border",
+            "agentsNewSessionButton.background",
+        )
+        for mode in ("light", "dark"):
+            with self.subTest(mode=mode):
+                data = json.loads(vscode.render_theme(self.document, mode))
+                colors = data["colors"]
+                self.assertEqual(
+                    DEFAULT_THEME_UNION_KEYS - set(colors), set(), mode
+                )
+                for key in transparent_keys:
+                    self.assertRegex(colors[key], r"^#[0-9a-f]{6}00$", key)
+                    self.assertNotEqual(colors[key], "#00000000", key)
+                theme = self.document.mode(mode)
+                self.assertEqual(
+                    colors["button.background"], theme.ui["accent"]
+                )
+                self.assertEqual(
+                    colors["agents.background"], theme.ui["surface_low"]
+                )
+                self.assertEqual(
+                    colors["statusBar.inactiveBackground"],
+                    theme.ui["surface_low"],
+                )
+                self.assertEqual(
+                    colors["settings.modifiedItemIndicator"],
+                    theme.ui["accent"],
+                )
+
     def test_package_manifest_contributes_both_themes(self) -> None:
         package = json.loads(vscode.render_package())
         self.assertEqual(package["name"], vscode.THEME_EXTENSION_NAME)
         self.assertEqual(package["publisher"], vscode.THEME_PUBLISHER)
+        self.assertEqual(vscode.THEME_PUBLISHER, "vaibhav202")
+        self.assertEqual(vscode.THEME_EXTENSION_ID, "vaibhav202.monet-theme")
         self.assertEqual(package["version"], vscode.THEME_VERSION)
         self.assertIn("engines", package)
         themes = package["contributes"]["themes"]
@@ -286,6 +492,135 @@ class VSCodeTests(unittest.TestCase):
             (target.extensions / ".obsolete").read_text(encoding="utf-8")
         )
         self.assertTrue(obsolete.get(vscode.THEME_DIR_NAME))
+
+    def test_apply_migrates_legacy_publisher_extension(self) -> None:
+        target = self._target()
+        legacy_root = (
+            target.extensions
+            / f"{vscode.LEGACY_THEME_EXTENSION_ID}-{vscode.THEME_VERSION}"
+        )
+        (legacy_root / "themes").mkdir(parents=True, exist_ok=True)
+        package = legacy_root / "package.json"
+        package.write_text(
+            json.dumps({"publisher": "monet-gnome"}) + "\n", encoding="utf-8"
+        )
+        (legacy_root / "themes" / "monet-dark.json").write_text(
+            "{}\n", encoding="utf-8"
+        )
+        other = {
+            "identifier": {"id": "someone.other", "uuid": "1111"},
+            "relativeLocation": "someone.other-1.0.0",
+        }
+        (target.extensions / "extensions.json").write_text(
+            json.dumps(
+                [
+                    {
+                        "identifier": {
+                            "id": vscode.LEGACY_THEME_EXTENSION_ID,
+                            "uuid": "old-uuid",
+                        },
+                        "publisher": "monet-gnome",
+                        "relativeLocation": legacy_root.name,
+                    },
+                    other,
+                ]
+            ),
+            encoding="utf-8",
+        )
+        (target.extensions / ".obsolete").write_text(
+            json.dumps({legacy_root.name: True, "someone.other-1.0.0": True}),
+            encoding="utf-8",
+        )
+        self.state.data["files"][str(package)] = {"existed": False}
+        self.state.data["files"][
+            str(legacy_root / "themes" / "monet-dark.json")
+        ] = {"existed": False}
+        self.state.save()
+
+        _detail, warnings = vscode.apply(self.document, self.state, mode="dark")
+
+        self.assertEqual(warnings, [])
+        self.assertFalse(legacy_root.exists())
+        root = target.extensions / vscode.THEME_DIR_NAME
+        rendered = json.loads((root / "package.json").read_text(encoding="utf-8"))
+        self.assertEqual(rendered["publisher"], "vaibhav202")
+        entries = json.loads(
+            (target.extensions / "extensions.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(
+            [entry["identifier"]["id"] for entry in entries],
+            ["someone.other", vscode.THEME_EXTENSION_ID],
+        )
+        obsolete = json.loads(
+            (target.extensions / ".obsolete").read_text(encoding="utf-8")
+        )
+        self.assertNotIn(legacy_root.name, obsolete)
+        self.assertTrue(obsolete.get("someone.other-1.0.0"))
+        saved = State()
+        self.assertNotIn(str(package), saved.data["files"])
+        self.assertIn(str(root / "package.json"), saved.data["files"])
+
+        vscode.reset(self.state)
+        self.assertFalse(root.exists())
+        entries = json.loads(
+            (target.extensions / "extensions.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(
+            [entry["identifier"]["id"] for entry in entries], ["someone.other"]
+        )
+
+    def test_apply_cleans_stale_legacy_state_without_folder(self) -> None:
+        target = self._target()
+        stale = (
+            target.extensions
+            / f"{vscode.LEGACY_THEME_EXTENSION_ID}-{vscode.THEME_VERSION}"
+            / "package.json"
+        )
+        self.state.data["files"][str(stale)] = {"existed": False}
+        self.state.save()
+
+        _detail, warnings = vscode.apply(self.document, self.state, mode="dark")
+
+        self.assertEqual(warnings, [])
+        self.assertNotIn(str(stale), State().data["files"])
+
+    def test_reset_removes_legacy_publisher_extension(self) -> None:
+        target = self._target()
+        legacy_root = (
+            target.extensions
+            / f"{vscode.LEGACY_THEME_EXTENSION_ID}-{vscode.THEME_VERSION}"
+        )
+        (legacy_root / "themes").mkdir(parents=True, exist_ok=True)
+        package = legacy_root / "package.json"
+        package.write_text("{}\n", encoding="utf-8")
+        (legacy_root / "themes" / "monet-dark.json").write_text(
+            "{}\n", encoding="utf-8"
+        )
+        (target.extensions / "extensions.json").write_text(
+            json.dumps(
+                [
+                    {
+                        "identifier": {"id": vscode.LEGACY_THEME_EXTENSION_ID},
+                        "relativeLocation": legacy_root.name,
+                    }
+                ]
+            ),
+            encoding="utf-8",
+        )
+        self.state.data["files"][str(package)] = {"existed": False}
+        self.state.data["files"][
+            str(legacy_root / "themes" / "monet-dark.json")
+        ] = {"existed": False}
+        self.state.save()
+
+        vscode.reset(self.state)
+
+        self.assertFalse(legacy_root.exists())
+        entries = json.loads(
+            (target.extensions / "extensions.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(entries, [])
+        self.assertEqual(State().data["files"], {})
 
     def test_apply_warns_when_vscode_is_running(self) -> None:
         with mock.patch.object(vscode, "_vscode_running", return_value=True):
