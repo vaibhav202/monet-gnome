@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest import mock
 
 from tests.common import TEST_ROOT, reset_environment
-from monet_gnome import shell_theme
+from monet_gnome import colors, shell_theme
 from monet_gnome.palette import SCHEME_KEYS, build_builtin_palette
 
 _COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
@@ -42,6 +42,16 @@ def _declaration(css: str, selector: str, prop: str) -> str:
         if selector in parts and prop in declarations:
             return declarations[prop]
     raise AssertionError(f"{selector!r} has no {prop!r} declaration")
+
+
+def _last_declaration(css: str, selector: str, prop: str) -> str:
+    found: str | None = None
+    for parts, declarations in _rules(css):
+        if selector in parts and prop in declarations:
+            found = declarations[prop]
+    if found is None:
+        raise AssertionError(f"{selector!r} has no {prop!r} declaration")
+    return found
 
 
 def _has_rule_with(css: str, selector: str, prop: str, fragment: str) -> bool:
@@ -150,13 +160,179 @@ class ShellThemeRenderTests(unittest.TestCase):
         self.assertEqual(_declaration(light_css, "#panel .privacy-indicator", "color"), light["warning"])
         self.assertEqual(_declaration(dark_css, "#panel .privacy-indicator", "color"), dark["warning"])
 
-        # The overview panel in light mode always sits on a dark surface.
+        # The overview backdrop follows the active mode's surface (the
+        # stock #222226 scrim is dark in both variants and must not leak
+        # into light mode).
+        self.assertEqual(
+            _declaration(light_css, "#overviewGroup", "background-color"),
+            light["surface"],
+        )
+        self.assertEqual(
+            _declaration(dark_css, "#overviewGroup", "background-color"),
+            dark["surface"],
+        )
+        # Overview furniture whose stock colors are dark in both variants
+        # (dash pill, folder dialog) follows the light surface in light
+        # mode instead of staying dark chips with mismatched text.
+        self.assertEqual(
+            _declaration(light_css, "#dash .dash-background", "background-color"),
+            light["surface_container_high"],
+        )
+        self.assertEqual(
+            _declaration(light_css, ".app-folder-dialog", "background-color"),
+            light["surface_container_high"],
+        )
+        self.assertEqual(
+            _declaration(light_css, ".app-folder-dialog", "color"),
+            light["on_surface"],
+        )
+        # Workspace indicator dots stay visible in both modes.
+        self.assertEqual(
+            _declaration(
+                light_css, "#panel .panel-button#panelActivities .workspace-dot", "background-color"
+            ),
+            light["on_surface"],
+        )
+        self.assertEqual(
+            _declaration(
+                dark_css, "#panel .panel-button#panelActivities .workspace-dot", "background-color"
+            ),
+            dark["on_surface"],
+        )
+        # Screenshot selection handles flip with the mode; stacked
+        # notifications step down one surface level per layer.
+        self.assertEqual(
+            _declaration(
+                light_css, ".screenshot-ui-area-selector-handle", "background-color"
+            ),
+            light["on_surface"],
+        )
+        self.assertEqual(
+            _declaration(
+                dark_css, ".screenshot-ui-area-selector-handle", "background-color"
+            ),
+            dark["on_surface"],
+        )
+        self.assertTrue(
+            _has_rule_with(
+                light_css, ".message", "background-color", light["surface_container_lowest"]
+            )
+        )
+        self.assertEqual(
+            _declaration(light_css, ".message:second-in-stack", "background-color"),
+            light["surface_container_low"],
+        )
+        self.assertEqual(
+            _declaration(light_css, ".message:lower-in-stack", "background-color"),
+            light["surface_container"],
+        )
+        self.assertEqual(
+            _declaration(light_css, ".message:lower-in-stack", "border-color"),
+            light["surface_container_high"],
+        )
+        self.assertTrue(
+            _has_rule_with(
+                dark_css, ".message", "background-color", dark["surface_container_highest"]
+            )
+        )
+        # The dark popover canvas sits below the stack so the lowest
+        # card stays distinguishable from the backdrop.
+        self.assertEqual(
+            _declaration(dark_css, ".popup-menu-content", "background-color"),
+            dark["surface_container_low"],
+        )
+        self.assertEqual(
+            _declaration(dark_css, ".message:second-in-stack", "background-color"),
+            dark["surface_container_high"],
+        )
+        self.assertEqual(
+            _declaration(dark_css, ".message:lower-in-stack", "background-color"),
+            dark["surface_container"],
+        )
+        # Notification hover/active use seed-tinted state steps instead
+        # of neutral gray (light) or a barely-visible darkening (dark).
+        self.assertEqual(
+            _last_declaration(light_css, ".message:hover", "background-color"),
+            light["surface_container_low"],
+        )
+        self.assertEqual(
+            _last_declaration(light_css, ".message:active", "background-color"),
+            light["surface_container"],
+        )
+        self.assertEqual(
+            _last_declaration(light_css, ".message:active:hover", "background-color"),
+            light["surface_container"],
+        )
+        self.assertEqual(
+            _last_declaration(dark_css, ".message:hover", "background-color"),
+            dark["surface_variant"],
+        )
+        dark_active = f"st-mix({dark['on_surface']}, {dark['surface_variant']}, 8%)"
+        self.assertEqual(
+            _last_declaration(dark_css, ".message:active", "background-color"),
+            dark_active,
+        )
+        self.assertEqual(
+            _last_declaration(dark_css, ".message:active:hover", "background-color"),
+            dark_active,
+        )
+        # Lock-screen notification cards stay on the dark state palette.
+        self.assertEqual(
+            _last_declaration(light_css, ".unlock-dialog .message:hover", "background-color"),
+            dark["surface_variant"],
+        )
+        # Screenshot/window close buttons: Monet accent container with a
+        # contrasting glyph in both modes (never dark-on-dark).
+        for mode_css, roles in ((light_css, light), (dark_css, dark)):
+            _r, _g, _b = colors.hex_to_rgb(roles["primary_container"])
+            self.assertEqual(
+                _declaration(mode_css, ".screenshot-ui-close-button", "background-color"),
+                f"rgba({_r}, {_g}, {_b}, 0.98)",
+            )
+            self.assertEqual(
+                _declaration(mode_css, ".screenshot-ui-close-button", "color"),
+                roles["on_primary_container"],
+            )
+        self.assertNotEqual(
+            _declaration(dark_css, ".message:second-in-stack", "background-color"),
+            _declaration(dark_css, ".message:lower-in-stack", "background-color"),
+        )
+        self.assertEqual(
+            _declaration(dark_css, ".app-folder-dialog", "background-color"),
+            dark["surface_container_high"],
+        )
+        # Achromatic rgba scrims on overview/login surfaces (dash tooltip,
+        # prompt/search/folder-name entries) flip to light in light mode.
+        self.assertEqual(
+            _declaration(light_css, ".dash-label", "background-color"),
+            "rgba(255, 255, 255, 0.9)",
+        )
+        self.assertEqual(
+            _declaration(light_css, ".dash-label", "color"), light["on_surface"]
+        )
+        self.assertEqual(
+            _declaration(
+                light_css, ".login-dialog .login-dialog-prompt-entry", "background-color"
+            ),
+            light["surface_container_high"],
+        )
+        _r, _g, _b = colors.hex_to_rgb(light["on_surface"])
+        self.assertEqual(
+            _declaration(
+                light_css, ".login-dialog .login-dialog-prompt-entry", "color"
+            ),
+            f"rgba({_r}, {_g}, {_b}, 0.7)",
+        )
+
+        # The overview panel follows the active mode (its backdrop is the
+        # mode surface now, not an always-dark scrim), so indicator
+        # accents come from the mode's own palette in both modes.
         self.assertTrue(
             _has_rule_with(
                 light_css,
                 "#panel:overview .panel-button.screen-recording-indicator:focus",
                 "box-shadow",
-                dark["error"],
+                light["error"],
             )
         )
         self.assertTrue(
@@ -164,18 +340,175 @@ class ShellThemeRenderTests(unittest.TestCase):
                 light_css,
                 "#panel:overview .panel-button.screen-sharing-indicator:focus",
                 "box-shadow",
-                dark["warning"],
+                light["warning"],
+            )
+        )
+        self.assertTrue(
+            _has_rule_with(
+                dark_css,
+                "#panel:overview .panel-button.screen-recording-indicator:focus",
+                "box-shadow",
+                dark["error"],
             )
         )
 
-        # The checked screenshot pill uses a light pill with dark text on dark UI.
+        # Overview tile text: dark on the light surface in light mode,
+        # light on the dark surface in dark mode.
+        self.assertEqual(
+            _declaration(light_css, ".overview-tile", "color"), light["on_surface"]
+        )
+        self.assertEqual(
+            _declaration(dark_css, ".overview-tile", "color"), dark["on_surface"]
+        )
+
+        # The checked screenshot pill inverts against the mode surface:
+        # dark pill/light text on the light UI, light pill/dark text on dark.
         self.assertEqual(
             _declaration(light_css, ".screenshot-ui-shot-cast-button:checked", "background-color"),
-            dark["on_surface"],
+            light["on_surface"],
         )
         self.assertEqual(
             _declaration(light_css, ".screenshot-ui-shot-cast-button:checked", "color"),
+            light["surface"],
+        )
+        self.assertEqual(
+            _declaration(dark_css, ".screenshot-ui-shot-cast-button:checked", "background-color"),
+            dark["on_surface"],
+        )
+        self.assertEqual(
+            _declaration(dark_css, ".screenshot-ui-shot-cast-button:checked", "color"),
             dark["surface"],
+        )
+        # Running-app dots carry the accent in both modes.
+        self.assertEqual(
+            _declaration(light_css, ".app-grid-running-dot", "background-color"),
+            light["primary"],
+        )
+        self.assertEqual(
+            _declaration(dark_css, ".app-grid-running-dot", "background-color"),
+            dark["primary"],
+        )
+
+    def test_achromatic_rgba_literals_use_palette_roles(self) -> None:
+        rgba_re = re.compile(r"rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,[^)]*)?\)")
+        for mode in ("light", "dark"):
+            with self.subTest(mode=mode):
+                css = shell_theme.render_shell_css(self.palette, mode)
+                allowed_values = (
+                    set(self.palette.dark.values())
+                    if mode == "dark"
+                    else set(self.palette.light.values()) | set(self.palette.dark.values())
+                )
+                allowed_rgb = {colors.hex_to_rgb(value) for value in allowed_values}
+                found = set()
+                for match in rgba_re.finditer(css):
+                    triple = tuple(int(match.group(i)) for i in (1, 2, 3))
+                    found.add(triple)
+                self.assertTrue(found)
+                self.assertLessEqual(found, allowed_rgb)
+
+        light_css = shell_theme.render_shell_css(self.palette, "light")
+        dark_css = shell_theme.render_shell_css(self.palette, "dark")
+        light = self.palette.light
+        dark = self.palette.dark
+
+        def rgba(role: str, alpha: str) -> str:
+            red, green, blue = colors.hex_to_rgb(role)
+            return f"rgba({red}, {green}, {blue}, {alpha})"
+
+        # Entry text and notification-button washes use the light on-surface
+        # tint with their original alpha instead of stock Adwaita 34/34/38.
+        self.assertEqual(
+            _declaration(light_css, "StEntry", "color"),
+            rgba(light["on_surface"], "0.7"),
+        )
+        self.assertEqual(
+            _declaration(light_css, "StEntry:insensitive", "color"),
+            rgba(light["on_surface"], "0.65"),
+        )
+        self.assertEqual(
+            _declaration(light_css, ".notification-button", "background-color"),
+            rgba(light["on_surface"], "0.15"),
+        )
+        # Lock-screen widgets stay dark, but their translucent washes are
+        # tinted by the dark palette's on-surface instead of pure white.
+        self.assertEqual(
+            _declaration(light_css, ".unlock-dialog .button", "background-color"),
+            rgba(dark["on_surface"], "0.1"),
+        )
+        self.assertEqual(
+            _declaration(light_css, ".unlock-dialog .login-dialog-prompt-entry", "color"),
+            rgba(dark["on_surface"], "0.7"),
+        )
+        # Screenshot overlays follow the mode instead of stock white/black.
+        self.assertEqual(
+            _declaration(
+                light_css, ".screenshot-ui-shot-cast-container", "background-color"
+            ),
+            rgba(light["on_surface"], "0.1"),
+        )
+        self.assertEqual(
+            _declaration(
+                dark_css, ".screenshot-ui-area-indicator-shade", "background-color"
+            ),
+            rgba(dark["surface_container_lowest"], "0.3"),
+        )
+
+    def test_insensitive_foregrounds_keep_readable_alpha(self) -> None:
+        rgba_alpha_re = re.compile(
+            r"rgba\([^,]+,[^,]+,[^,]+,\s*([0-9.]+)\s*\)"
+        )
+        transparentize_re = re.compile(
+            r"st-transparentize\([^,]+,\s*([0-9.]+)\s*\)"
+        )
+        for scheme in ("tonal-spot", "expressive", "vibrant"):
+            palette = build_builtin_palette("#3584e4", scheme)
+            light = palette.light
+            for mode in ("light", "dark"):
+                with self.subTest(scheme=scheme, mode=mode):
+                    css = shell_theme.render_shell_css(palette, mode)
+                    found = False
+                    for parts, declarations in _rules(css):
+                        if not any(":insensitive" in part for part in parts):
+                            continue
+                        color = declarations.get("color")
+                        if not color:
+                            continue
+                        found = True
+                        for match in rgba_alpha_re.finditer(color):
+                            self.assertGreaterEqual(
+                                float(match.group(1)),
+                                shell_theme._DISABLED_FG_ALPHA_FLOOR,
+                                color,
+                            )
+                        for match in transparentize_re.finditer(color):
+                            self.assertLessEqual(
+                                float(match.group(1)),
+                                shell_theme._DISABLED_MAX_TRANSPARENTIZE,
+                                color,
+                            )
+                    self.assertTrue(found)
+
+        light_css = shell_theme.render_shell_css(self.palette, "light")
+        dark_css = shell_theme.render_shell_css(self.palette, "dark")
+        light = self.palette.light
+        dark = self.palette.dark
+        self.assertEqual(
+            _declaration(light_css, ".button:insensitive", "color"),
+            f"st-transparentize({light['on_surface']},0.35)",
+        )
+        self.assertEqual(
+            _declaration(light_css, ".quick-toggle:insensitive:checked", "color"),
+            f"st-transparentize({light['on_primary']},0.35)",
+        )
+        self.assertEqual(
+            _declaration(dark_css, ".quick-toggle:insensitive:checked", "color"),
+            f"st-transparentize({dark['on_primary']},0.35)",
+        )
+        # Focus-ring and other non-disabled transparency stays stock.
+        self.assertEqual(
+            _declaration(light_css, "StEntry:focus", "box-shadow"),
+            f"inset 0 0 0 2px st-transparentize({light['primary']}, 0.2) !important",
         )
 
     def test_lockscreen_keyboard_and_scrollbar_readability(self) -> None:
@@ -208,18 +541,19 @@ class ShellThemeRenderTests(unittest.TestCase):
             dark["on_surface"],
         )
 
-        # Mixed selector groups are split between light widgets and lock-screen
-        # widgets so each half gets the right surface palette.
+        # Login-dialog widgets follow the active mode like the greeter
+        # backdrop (light surface in light mode); only the unlock-dialog
+        # (session lock screen) stays on the dark palette.
         self.assertEqual(
             _declaration(light_css, ".login-dialog-button.cancel-button", "color"),
-            dark["on_surface_variant"],
+            light["on_surface"],
         )
         self.assertTrue(
             _has_rule_with(
                 light_css,
                 ".login-dialog-button.cancel-button",
                 "background-color",
-                f"st-mix({dark['on_surface']},{dark['surface_container']}",
+                f"st-mix({light['on_surface']}, {light['surface']}",
             )
         )
         self.assertFalse(
@@ -227,7 +561,7 @@ class ShellThemeRenderTests(unittest.TestCase):
                 light_css,
                 ".login-dialog-button.cancel-button",
                 "color",
-                light["on_surface"],
+                dark["on_surface_variant"],
             )
         )
         self.assertTrue(
@@ -266,7 +600,7 @@ class ShellThemeRenderTests(unittest.TestCase):
                 ".screenshot-ui-capture-button:active .screenshot-ui-capture-button-circle",
                 "background-color",
             ),
-            dark["outline"],
+            light["outline"],
         )
 
         # A checked menu button gets a solid Material primary in dark mode
@@ -291,7 +625,7 @@ class ShellThemeRenderTests(unittest.TestCase):
     def test_mixed_selector_group_is_split_per_surface(self) -> None:
         palette = self.palette
         template = (
-            ".icon-button, .login-dialog-button.cancel-button {\n"
+            ".icon-button, .unlock-dialog .button {\n"
             "  color: #222226;\n"
             "  background-color: st-mix(#222226, #fafafb, 12%); }\n"
         )
@@ -302,7 +636,7 @@ class ShellThemeRenderTests(unittest.TestCase):
             set(by_selector),
             {
                 ".icon-button",
-                ".login-dialog-button.cancel-button",
+                ".unlock-dialog .button",
                 ".toggle-switch .handle",
                 ".toggle-switch:checked .handle",
             },
@@ -310,16 +644,16 @@ class ShellThemeRenderTests(unittest.TestCase):
         self.assertEqual(by_selector[".icon-button"]["color"], palette.light["on_surface"])
         self.assertIn(palette.light["on_surface"], by_selector[".icon-button"]["background-color"])
         self.assertEqual(
-            by_selector[".login-dialog-button.cancel-button"]["color"],
+            by_selector[".unlock-dialog .button"]["color"],
             palette.dark["on_surface_variant"],
         )
         self.assertIn(
             palette.dark["on_surface"],
-            by_selector[".login-dialog-button.cancel-button"]["background-color"],
+            by_selector[".unlock-dialog .button"]["background-color"],
         )
         self.assertIn(
             palette.dark["surface_container"],
-            by_selector[".login-dialog-button.cancel-button"]["background-color"],
+            by_selector[".unlock-dialog .button"]["background-color"],
         )
 
     def test_keywords_semantic_hex_and_rgb_are_mapped(self) -> None:
