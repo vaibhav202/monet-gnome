@@ -558,7 +558,16 @@ class FlatpakBackendTests(unittest.TestCase):
                 mock.patch.object(backends, "run", side_effect=fake.run):
             report = backend.apply(self._context(state))
             self.assertEqual(report.status, "applied", report.detail)
-            self.assertEqual(fake.filesystems, ["home", "xdg-config/gtk-3.0", "xdg-config/gtk-4.0"])
+            self.assertEqual(
+                fake.filesystems,
+                [
+                    "home",
+                    "xdg-config/gtk-3.0",
+                    "xdg-config/gtk-4.0",
+                    "xdg-config/kdeglobals",
+                    "xdg-data/color-schemes",
+                ],
+            )
             self.assertEqual(fake.env["QT_QPA_PLATFORMTHEME"], "gtk3")
             self.assertEqual(fake.env["KEEP"], "me")
             # Snapshot of the pre-Monet state was saved.
@@ -698,6 +707,52 @@ class QtBackendTests(unittest.TestCase):
             self.assertEqual(State().data["qt"], {})
             self.systemd_update.assert_any_call({"QT_QPA_PLATFORMTHEME": None})
 
+    def test_adwaita_style_override_follows_mode(self) -> None:
+        with mock.patch.object(
+            backends, "qt_plugin_info", return_value=_qt_info(adwaita=True)
+        ):
+            for mode, expected_style in (
+                ("dark", "Adwaita-Dark"),
+                ("light", "Adwaita"),
+            ):
+                with self.subTest(mode=mode):
+                    state = State()
+                    context = backends.ApplyContext(
+                        palette=self.palette,
+                        mode=mode,
+                        config=Config(apply_qt=True),
+                        state=state,
+                    )
+                    report = backends.QtBackend().apply(context)
+                    self.assertEqual(report.status, "applied", report.detail)
+                    env_text = backends.QT_ENV_FILE.read_text(encoding="utf-8")
+                    self.assertIn("QT_QPA_PLATFORMTHEME=gtk3", env_text)
+                    self.assertIn(
+                        f"QT_STYLE_OVERRIDE={expected_style}", env_text
+                    )
+                    self.systemd_update.assert_any_call(
+                        {
+                            "QT_QPA_PLATFORMTHEME": "gtk3",
+                            "QT_STYLE_OVERRIDE": expected_style,
+                        }
+                    )
+                    self.assertEqual(
+                        State().data["qt"],
+                        {
+                            "QT_QPA_PLATFORMTHEME": {"original": None},
+                            "QT_STYLE_OVERRIDE": {"original": None},
+                        },
+                    )
+                    reset = backends.QtBackend().reset(state)
+                    self.assertEqual(reset.status, "applied")
+                    self.assertFalse(backends.QT_ENV_FILE.exists())
+                    self.systemd_update.assert_any_call(
+                        {
+                            "QT_QPA_PLATFORMTHEME": None,
+                            "QT_STYLE_OVERRIDE": None,
+                        }
+                    )
+
     def test_missing_plugins_reported_as_unavailable(self) -> None:
         state = State()
         backend = backends.QtBackend()
@@ -709,6 +764,50 @@ class QtBackendTests(unittest.TestCase):
             report = backend.apply(context)
             self.assertEqual(report.status, "unavailable")
             self.assertFalse(backends.QT_ENV_FILE.exists())
+
+
+class QtEnvironmentPropagationTests(unittest.TestCase):
+    def test_updates_dbus_activation_environment_best_effort(self) -> None:
+        calls: list[list[str]] = []
+
+        def fake_run(command, **kwargs):
+            calls.append(list(command))
+            return mock.Mock(returncode=0, stderr="")
+
+        def fake_which(name):
+            if name in ("systemctl", "dbus-update-activation-environment"):
+                return f"/usr/bin/{name}"
+            return None
+
+        with (
+            mock.patch.object(backends.shutil, "which", side_effect=fake_which),
+            mock.patch.object(backends, "run", side_effect=fake_run),
+        ):
+            ok, message = backends._update_user_manager_environment(
+                {
+                    "QT_QPA_PLATFORMTHEME": "gtk3",
+                    "QT_STYLE_OVERRIDE": "Adwaita-Dark",
+                }
+            )
+        self.assertTrue(ok, message)
+        self.assertIn(
+            [
+                "systemctl",
+                "--user",
+                "set-environment",
+                "QT_QPA_PLATFORMTHEME=gtk3",
+                "QT_STYLE_OVERRIDE=Adwaita-Dark",
+            ],
+            calls,
+        )
+        self.assertIn(
+            [
+                "/usr/bin/dbus-update-activation-environment",
+                "QT_QPA_PLATFORMTHEME=gtk3",
+                "QT_STYLE_OVERRIDE=Adwaita-Dark",
+            ],
+            calls,
+        )
 
 
 if __name__ == "__main__":
