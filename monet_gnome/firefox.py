@@ -464,7 +464,7 @@ def _token_map() -> dict[str, str]:
         "--color-accent-primary": accent,
         "--color-accent-primary-hover": accent,
         "--color-accent-primary-active": accent,
-        "--color-accent-primary-selected": accent_container,
+        "--color-accent-primary-selected": accent,
         "--color-accent-attention": accent,
         "--focus-outline-color": accent,
         "--icon-color": on_surface,
