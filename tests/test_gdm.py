@@ -241,19 +241,25 @@ class GdmHelperTests(unittest.TestCase):
                         staging, None, None, root=self.root, install_service=False
                     )
 
-    def test_apply_requires_dconf_directory(self) -> None:
+    def test_apply_creates_dconf_directory_when_missing(self) -> None:
         root = Path(tempfile.mkdtemp(prefix="monet-gdm-nodconf-"))
         self.addCleanup(lambda: __import__("shutil").rmtree(root, ignore_errors=True))
+        # Simulate a Fedora-style layout: /usr/share/gdm exists but
+        # /usr/share/gdm/dconf does not.  The helper runs as root and may
+        # create the dconf drop-in directory.
         (root / "usr/share/gdm").mkdir(parents=True)
         generate = root / gdm_helper.GENERATE_CONFIG.lstrip("/")
         generate.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
         generate.chmod(0o755)
         staging = _make_staging()
         self.addCleanup(lambda: __import__("shutil").rmtree(staging, ignore_errors=True))
-        with self.assertRaises(RuntimeError):
-            gdm_helper.apply_from(
-                staging, None, None, root=root, install_service=False
-            )
+        result = gdm_helper.apply_from(
+            staging, None, None, root=root, install_service=False
+        )
+        self.assertTrue(result["ok"], result)
+        dconf = root / gdm_helper.DCONF_FILE.lstrip("/")
+        self.assertTrue(dconf.is_file())
+        self.assertIn(gdm_helper.DCONF_MARKER, dconf.read_text(encoding="utf-8"))
 
     def test_main_outputs_json_with_fake_root_and_requires_root_on_real_root(self) -> None:
         staging = _make_staging(request_id="cli1")
@@ -1063,6 +1069,71 @@ class GdmBackendTests(unittest.TestCase):
         with mock.patch.object(backends.os, "geteuid", return_value=1000), \
                 mock.patch.object(backends.shutil, "which", return_value=None):
             self.assertIsNone(backends._gdm_helper_command())
+
+
+class GdmDetectionTests(unittest.TestCase):
+    """Regression tests for GDM detection on non-Debian layouts (e.g. Fedora).
+
+    The gdm package is named ``gdm`` on Fedora/RHEL (binary ``/usr/sbin/gdm``)
+    and ``gdm3`` on Debian/Ubuntu (binary ``/usr/sbin/gdm3``), so detection must
+    not hardcode either package name and must not report "gdm3 is not installed"
+    on Fedora.
+    """
+
+    def _make_root(
+        self,
+        *,
+        gdm3: bool = False,
+        gdm: bool = False,
+        dconf_dir: bool = False,
+        generate_config: bool = False,
+    ) -> Path:
+        root = Path(tempfile.mkdtemp(prefix="monet-gdm-detect-"))
+        self.addCleanup(lambda: shutil.rmtree(root, ignore_errors=True))
+
+        def place(relative: str) -> Path:
+            target = root / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            return target
+
+        if gdm3:
+            place("usr/sbin/gdm3").touch()
+        if gdm:
+            place("usr/sbin/gdm").touch()
+        if dconf_dir:
+            place("usr/share/gdm/dconf").mkdir(parents=True, exist_ok=True)
+        if generate_config:
+            generate = place("usr/share/gdm/generate-config")
+            generate.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            generate.chmod(0o755)
+        return root
+
+    def test_present_detects_fedora_gdm_without_gdm3(self) -> None:
+        root = self._make_root(gdm=True, generate_config=True)
+        self.assertTrue(backends._gdm_present(root=root))
+
+    def test_present_detects_fedora_gdm_via_dconf_dir(self) -> None:
+        root = self._make_root(gdm=True, dconf_dir=True)
+        self.assertTrue(backends._gdm_present(root=root))
+
+    def test_present_detects_debian_gdm3(self) -> None:
+        root = self._make_root(gdm3=True, dconf_dir=True)
+        self.assertTrue(backends._gdm_present(root=root))
+
+    def test_present_false_without_any_gdm_binary(self) -> None:
+        root = self._make_root(dconf_dir=True, generate_config=True)
+        self.assertFalse(backends._gdm_present(root=root))
+
+    def test_present_false_binary_without_dconf_or_generate_config(self) -> None:
+        root = self._make_root(gdm=True)
+        self.assertFalse(backends._gdm_present(root=root))
+
+    def test_available_message_is_generic_without_gdm3(self) -> None:
+        with mock.patch.object(backends, "_gdm_present", return_value=False):
+            available, detail = GdmBackend().available()
+        self.assertFalse(available)
+        self.assertEqual(detail, "GDM is not installed")
+        self.assertNotIn("gdm3", detail)
 
 
 class _HelperResult:
