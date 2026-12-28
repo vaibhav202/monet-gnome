@@ -24,11 +24,17 @@ from .state import State
 from .theme_document import ModeTheme, ThemeDocument
 from .util import atomic_write, read_text
 
-THEME_PUBLISHER = "monet-gnome"
+THEME_PUBLISHER = "vaibhav202"
 THEME_EXTENSION_NAME = "monet-theme"
 THEME_VERSION = "1.0.0"
 THEME_EXTENSION_ID = f"{THEME_PUBLISHER}.{THEME_EXTENSION_NAME}"
 THEME_DIR_NAME = f"{THEME_EXTENSION_ID}-{THEME_VERSION}"
+# Earlier releases used a neutral publisher; migrate that folder and
+# registry entry away on apply/reset.
+LEGACY_THEME_PUBLISHER = "monet-gnome"
+LEGACY_THEME_EXTENSION_ID = f"{LEGACY_THEME_PUBLISHER}.{THEME_EXTENSION_NAME}"
+LEGACY_THEME_DIR_PREFIX = f"{LEGACY_THEME_EXTENSION_ID}-"
+_OUR_EXTENSION_IDS = (THEME_EXTENSION_ID.lower(), LEGACY_THEME_EXTENSION_ID.lower())
 LIGHT_THEME = "Monet Light"
 DARK_THEME = "Monet Dark"
 SETTINGS_THEME_KEY = "workbench.colorTheme"
@@ -104,8 +110,12 @@ def available() -> tuple[bool, str]:
 
 
 def has_state(state: State) -> bool:
-    marker = f"/{THEME_DIR_NAME}/"
-    if any(marker in key for key in state.data.get("files", {})):
+    markers = (f"/{THEME_DIR_NAME}/", f"/{LEGACY_THEME_DIR_PREFIX}")
+    if any(
+        marker in key
+        for key in state.data.get("files", {})
+        for marker in markers
+    ):
         return True
     return any(
         key.startswith(STATE_PREFIX) for key in state.data.get("original", {})
@@ -200,7 +210,7 @@ def _ui_colors(theme: ModeTheme) -> dict[str, str]:
         "editor.background": ui["surface_lowest"],
         "editor.foreground": ui["on_surface"],
         "editor.lineHighlightBackground": ui["surface_low"],
-        "editor.lineHighlightBorder": "#00000000",
+        "editor.lineHighlightBorder": _alpha(ui["surface_low"], "00"),
         "editor.selectionBackground": selection,
         "editor.selectionForeground": ui["selection_foreground"],
         "editor.inactiveSelectionBackground": _alpha(selection, "80"),
@@ -377,6 +387,169 @@ def _ui_colors(theme: ModeTheme) -> dict[str, str]:
         "merge.currentContentBackground": _alpha(ui["accent"], "33"),
         "merge.incomingHeaderBackground": _alpha(ui["tertiary"], "99"),
         "merge.incomingContentBackground": _alpha(ui["tertiary"], "33"),
+        # Additional default-theme keys across workbench chrome, agents,
+        # chat, notebooks and settings surfaces.
+        "actionBar.toggledBackground": ui["surface_high"],
+        "activityBar.activeBackground": ui["surface_container"],
+        "activityBar.activeFocusBorder": ui["accent"],
+        "activityBarTop.activeBorder": ui["accent"],
+        "activityBarTop.inactiveForeground": ui["on_surface_variant"],
+        "activityErrorBadge.background": ui["error"],
+        "activityErrorBadge.foreground": ui["on_error"],
+        "activityWarningBadge.background": ui["warning"],
+        "activityWarningBadge.foreground": ui["on_warning"],
+        "agentStatusIndicator.background": ui["accent"],
+        "agents.background": ui["surface_low"],
+        "agentsBadge.background": ui["accent"],
+        "agentsBadge.foreground": ui["on_accent"],
+        "agentsChatInput.background": ui["surface_container"],
+        "agentsChatInput.border": ui["outline_variant"],
+        "agentsChatInput.focusBorder": ui["border_focus"],
+        "agentsChatInput.foreground": ui["on_surface"],
+        "agentsChatInput.placeholderForeground": ui["on_surface_variant"],
+        "agentsGradient.tintColor": ui["accent"],
+        "agentsNewSessionButton.background": _alpha(ui["surface_container"], "00"),
+        "agentsNewSessionButton.border": ui["outline_variant"],
+        "agentsNewSessionButton.foreground": ui["on_surface"],
+        "agentsNewSessionButton.hoverBackground": _alpha(ui["on_surface"], "14"),
+        "agentsPanel.background": ui["surface_low"],
+        "agentsPanel.border": ui["outline_variant"],
+        "agentsPanel.foreground": ui["on_surface"],
+        "agentsUnreadBadge.background": ui["accent"],
+        "agentsUnreadBadge.foreground": ui["on_accent"],
+        "breadcrumb.activeSelectionForeground": ui["on_surface"],
+        "breadcrumb.background": ui["surface_lowest"],
+        "breadcrumb.focusForeground": ui["on_surface"],
+        "breadcrumb.foreground": ui["on_surface_variant"],
+        "breadcrumbPicker.background": ui["surface_container"],
+        "browser.border": _alpha(ui["outline_variant"], "00"),
+        "button.border": _alpha(ui["on_surface"], "1a"),
+        "button.secondaryBorder": ui["outline_variant"],
+        "charts.blue": ui["link"],
+        "charts.foreground": ui["on_surface"],
+        "charts.green": ui["success"],
+        "charts.lines": _alpha(ui["on_surface_variant"], "80"),
+        "charts.orange": _mix(ui["warning"], ui["error"], 0.5),
+        "charts.purple": ui["secondary"],
+        "charts.red": ui["error"],
+        "charts.yellow": ui["warning"],
+        "chat.editedFileForeground": ui["warning"],
+        "chat.inputWorkingBorderColor1": ui["accent"],
+        "chat.requestBubbleBackground": ui["surface_container"],
+        "chat.requestBubbleHoverBackground": ui["surface_high"],
+        "chat.slashCommandBackground": ui["accent_container"],
+        "chat.slashCommandForeground": ui["on_accent_container"],
+        "chat.thinkingShimmer": ui["on_surface_variant"],
+        "checkbox.background": ui["surface_container"],
+        "checkbox.border": ui["outline"],
+        "checkbox.foreground": ui["on_surface"],
+        "commandCenter.activeBackground": ui["surface_high"],
+        "commandCenter.activeBorder": ui["outline_variant"],
+        "commandCenter.activeForeground": ui["on_surface"],
+        "commandCenter.background": ui["surface_low"],
+        "commandCenter.border": ui["outline_variant"],
+        "commandCenter.foreground": ui["on_surface"],
+        "confetti.color1": ui["error"],
+        "confetti.color2": _mix(ui["warning"], ui["error"], 0.5),
+        "confetti.color3": ui["warning"],
+        "confetti.color4": ui["success"],
+        "confetti.color5": ui["link"],
+        "confetti.color6": ui["secondary"],
+        "diffEditor.unchangedRegionBackground": ui["surface_low"],
+        "dropdown.listBackground": ui["surface_container"],
+        "editor.findMatchBorder": ui["accent"],
+        "editor.placeholder.foreground": ui["on_surface_variant"],
+        "editor.rangeHighlightBackground": _alpha(ui["accent"], "1a"),
+        "editorCodeLens.foreground": ui["on_surface_variant"],
+        "editorCommentsWidget.rangeActiveBackground": _alpha(ui["accent"], "33"),
+        "editorCommentsWidget.rangeBackground": _alpha(ui["accent"], "1a"),
+        "editorGroupHeader.connectedTabsBackground": ui["surface_container"],
+        "editorOverviewRuler.addedForeground": ui["success"],
+        "editorOverviewRuler.deletedForeground": ui["error"],
+        "editorOverviewRuler.errorForeground": ui["error"],
+        "editorOverviewRuler.findMatchForeground": ui["accent"],
+        "editorOverviewRuler.modifiedForeground": ui["warning"],
+        "editorOverviewRuler.warningForeground": ui["warning"],
+        "editorStickyScroll.background": ui["surface_low"],
+        "editorStickyScroll.border": ui["outline_variant"],
+        "editorStickyScroll.shadow": _alpha(ui["surface_lowest"], "00"),
+        "editorStickyScrollHover.background": ui["surface_container"],
+        "editorSuggestWidget.focusOutline": ui["border_focus"],
+        "editorSuggestWidget.selectedForeground": ui["on_surface"],
+        "editorSuggestWidget.selectedIconForeground": ui["accent"],
+        "extensionButton.prominentBackground": ui["accent"],
+        "extensionButton.prominentForeground": ui["on_accent"],
+        "extensionButton.prominentHoverBackground": accent_hover,
+        "inlineChat.border": _alpha(ui["outline_variant"], "00"),
+        "inputValidation.errorForeground": ui["error"],
+        "inputValidation.infoForeground": ui["link"],
+        "inputValidation.warningForeground": ui["warning"],
+        "keybindingLabel.foreground": ui["on_surface"],
+        "list.activeSelectionIconForeground": ui["on_surface"],
+        "list.focusAndSelectionOutline": ui["accent"],
+        "list.invalidItemForeground": ui["error"],
+        "menu.selectionBorder": ui["accent"],
+        "minimapSlider.background": _alpha(ui["outline"], "33"),
+        "minimapSlider.hoverBackground": _alpha(ui["outline"], "55"),
+        "minimapSlider.activeBackground": _alpha(ui["outline"], "77"),
+        "modernActivityBar.border": ui["outline_variant"],
+        "modernActivityBarItem.activeBackground": ui["surface_high"],
+        "modernActivityBarItem.activeForeground": ui["on_surface"],
+        "modernActivityBarItem.hoverBackground": ui["surface_container"],
+        "modernActivityBarItem.hoverForeground": ui["on_surface"],
+        "notebook.cellBorderColor": ui["outline_variant"],
+        "notebook.selectedCellBackground": _alpha(ui["accent"], "26"),
+        "notificationLink.foreground": ui["link"],
+        "notificationToast.border": ui["outline_variant"],
+        "panelSectionHeader.border": ui["outline_variant"],
+        "panelStickyScroll.shadow": _alpha(ui["surface_lowest"], "00"),
+        "ports.iconRunningProcessForeground": ui["success"],
+        "quickInputList.focusHighlightForeground": ui["on_surface"],
+        "quickInputList.focusIconForeground": ui["on_surface"],
+        "searchEditor.textInputBorder": ui["outline_variant"],
+        "settings.dropdownBackground": ui["surface_container"],
+        "settings.dropdownBorder": ui["outline_variant"],
+        "settings.headerForeground": ui["on_surface"],
+        "settings.modifiedItemIndicator": ui["accent"],
+        "settings.numberInputBorder": ui["outline_variant"],
+        "settings.textInputBorder": ui["outline_variant"],
+        "sideBarStickyScroll.shadow": _alpha(ui["surface_lowest"], "00"),
+        "statusBar.focusBorder": ui["accent"],
+        "statusBar.inactiveBackground": ui["surface_low"],
+        "statusBar.noFolderForeground": ui["on_surface_variant"],
+        "statusBarItem.compactHoverBackground": ui["surface_high"],
+        "statusBarItem.errorBackground": ui["error"],
+        "statusBarItem.errorHoverBackground": _mix(ui["error"], ui["on_error"], 0.12),
+        "statusBarItem.focusBorder": ui["accent"],
+        "statusBarItem.hoverForeground": ui["on_surface"],
+        "statusBarItem.prominentBackground": _alpha(ui["on_surface_variant"], "66"),
+        "statusBarItem.prominentForeground": ui["on_surface"],
+        "statusBarItem.prominentHoverBackground": _alpha(ui["on_surface_variant"], "99"),
+        "statusBarItem.prominentHoverForeground": ui["on_surface"],
+        "statusBarItem.remoteHoverBackground": accent_hover,
+        "statusBarItem.remoteHoverForeground": ui["on_accent"],
+        "surface.background": ui["surface"],
+        "surface.border": ui["outline_variant"],
+        "surface.foreground": ui["on_surface"],
+        "tab.activeBorder": ui["surface"],
+        "tab.divider": ui["outline_variant"],
+        "tab.hoverForeground": ui["on_surface"],
+        "tab.selectedBackground": ui["surface_high"],
+        "tab.selectedBorderTop": ui["accent"],
+        "tab.selectedForeground": ui["on_surface"],
+        "tab.unfocusedActiveBackground": ui["surface"],
+        "tab.unfocusedActiveBorder": ui["surface"],
+        "tab.unfocusedHoverBackground": ui["surface_container"],
+        "tab.unfocusedInactiveBackground": ui["surface_low"],
+        "tab.unfocusedInactiveForeground": ui["on_surface_variant"],
+        "terminal.tab.activeBorder": ui["accent"],
+        "textCodeBlock.background": ui["surface_low"],
+        "textPreformat.background": ui["surface_container"],
+        "textSeparator.foreground": ui["outline_variant"],
+        "toolbar.activeBackground": ui["surface_high"],
+        "toolbar.hoverBackground": ui["surface_container"],
+        "welcomePage.progress.foreground": ui["accent"],
+        "widget.border": ui["outline_variant"],
     }
     for token, key in (
         ("black", "terminal.ansiBlack"),
@@ -599,18 +772,54 @@ def _vscode_running() -> bool:
     return False
 
 
+def _legacy_extension_dirs(extensions_dir: Path) -> list[Path]:
+    if not extensions_dir.is_dir():
+        return []
+    return sorted(
+        path
+        for path in extensions_dir.iterdir()
+        if path.is_dir() and path.name.startswith(LEGACY_THEME_DIR_PREFIX)
+    )
+
+
+def _remove_legacy_extension_dirs(target: Target, state: State) -> None:
+    """Delete the previous publisher's generated folder and state records."""
+    changed = False
+    legacy_marker = f"/{LEGACY_THEME_DIR_PREFIX}"
+    for key in list(state.data.get("files", {})):
+        if legacy_marker in key:
+            state.data["files"].pop(key, None)
+            changed = True
+    for legacy in _legacy_extension_dirs(target.extensions):
+        shutil.rmtree(legacy, ignore_errors=True)
+    if changed:
+        state.save()
+
+
+def _is_ours(entry: Any) -> bool:
+    if not isinstance(entry, dict):
+        return False
+    identifier = str((entry.get("identifier") or {}).get("id", "")).lower()
+    relative = str(entry.get("relativeLocation", ""))
+    return identifier in _OUR_EXTENSION_IDS or relative.startswith(
+        LEGACY_THEME_DIR_PREFIX
+    )
+
+
 def _register_extension(target: Target, state: State) -> None:
     """Make VS Code's scanner accept the directly-written extension folder.
 
     VS Code only loads extensions listed in ``extensions.json``; a folder
     it does not know is marked in ``.obsolete`` as removed and ignored
     forever after (which also makes it silently drop our
-    ``workbench.colorTheme`` setting).  Register the entry and clear any
-    stale ``.obsolete`` marker for our folder.
+    ``workbench.colorTheme`` setting).  Register the entry, migrate the old
+    publisher's folder/entry, and clear any stale ``.obsolete`` marker for
+    our folders.
     """
     extensions_dir = target.extensions
     registry = extensions_dir / "extensions.json"
     obsolete = extensions_dir / ".obsolete"
+    _remove_legacy_extension_dirs(target, state)
     state.backup_file(registry)
     state.backup_file(obsolete)
 
@@ -618,9 +827,15 @@ def _register_extension(target: Target, state: State) -> None:
         obsolete_data = json.loads(read_text(obsolete) or "{}")
     except (ValueError, json.JSONDecodeError):
         obsolete_data = {}
-    if isinstance(obsolete_data, dict) and THEME_DIR_NAME in obsolete_data:
-        obsolete_data.pop(THEME_DIR_NAME)
-        atomic_write(obsolete, json.dumps(obsolete_data), mode=0o644)
+    if isinstance(obsolete_data, dict):
+        obsolete_changed = THEME_DIR_NAME in obsolete_data
+        obsolete_data.pop(THEME_DIR_NAME, None)
+        for name in list(obsolete_data):
+            if name.startswith(LEGACY_THEME_DIR_PREFIX):
+                obsolete_data.pop(name)
+                obsolete_changed = True
+        if obsolete_changed:
+            atomic_write(obsolete, json.dumps(obsolete_data), mode=0o644)
 
     try:
         entries = json.loads(read_text(registry) or "[]")
@@ -629,14 +844,17 @@ def _register_extension(target: Target, state: State) -> None:
     if not isinstance(entries, list):
         entries = []
 
-    def _is_ours(entry: Any) -> bool:
-        return (
-            isinstance(entry, dict)
+    new_id = THEME_EXTENSION_ID.lower()
+    existing = next(
+        (
+            entry
+            for entry in entries
+            if isinstance(entry, dict)
             and str((entry.get("identifier") or {}).get("id", "")).lower()
-            == THEME_EXTENSION_ID.lower()
-        )
-
-    existing = next((entry for entry in entries if _is_ours(entry)), None)
+            == new_id
+        ),
+        None,
+    )
     entries = [entry for entry in entries if not _is_ours(entry)]
     folder = extensions_dir / THEME_DIR_NAME
     try:
@@ -688,15 +906,7 @@ def _unregister_extension(target: Target, state: State) -> None:
     except (ValueError, json.JSONDecodeError):
         entries = None
     if isinstance(entries, list):
-        kept = [
-            entry
-            for entry in entries
-            if not (
-                isinstance(entry, dict)
-                and str((entry.get("identifier") or {}).get("id", "")).lower()
-                == THEME_EXTENSION_ID.lower()
-            )
-        ]
+        kept = [entry for entry in entries if not _is_ours(entry)]
         if len(kept) != len(entries):
             atomic_write(registry, json.dumps(kept) + "\n", mode=0o644)
     # The filtered registry stays as-is (other extensions may have been
@@ -792,9 +1002,16 @@ def apply(
     return detail, warnings
 
 
+def _is_theme_dir(directory: Path) -> bool:
+    return (
+        directory.name in ("themes", THEME_DIR_NAME)
+        or directory.name.startswith(LEGACY_THEME_DIR_PREFIX)
+    )
+
+
 def _prune_extension_dirs(path: Path) -> None:
     directory = path.parent
-    while directory.name in ("themes", THEME_DIR_NAME):
+    while _is_theme_dir(directory):
         try:
             directory.rmdir()
         except OSError:
@@ -808,9 +1025,11 @@ def reset(state: State, *, dry_run: bool = False) -> tuple[str, list[str]]:
         for key in state.data.get("original", {})
         if key.startswith(STATE_PREFIX)
     ]
-    marker = f"/{THEME_DIR_NAME}/"
+    markers = (f"/{THEME_DIR_NAME}/", f"/{LEGACY_THEME_DIR_PREFIX}")
     file_keys = [
-        key for key in state.data.get("files", {}) if marker in key
+        key
+        for key in state.data.get("files", {})
+        if any(marker in key for marker in markers)
     ]
     if dry_run:
         if record_keys or file_keys:
@@ -820,6 +1039,7 @@ def reset(state: State, *, dry_run: bool = False) -> tuple[str, list[str]]:
     warnings: list[str] = []
     for target in targets():
         _unregister_extension(target, state)
+        _remove_legacy_extension_dirs(target, state)
     restored = 0
     for state_key in record_keys:
         settings = Path(state_key[len(STATE_PREFIX):])
@@ -872,6 +1092,7 @@ def reset(state: State, *, dry_run: bool = False) -> tuple[str, list[str]]:
 
 __all__ = [
     "DARK_THEME",
+    "LEGACY_THEME_EXTENSION_ID",
     "LIGHT_THEME",
     "SETTINGS_AUTODETECT_KEY",
     "SETTINGS_THEME_KEY",
