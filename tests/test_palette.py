@@ -98,9 +98,9 @@ class BuiltinPaletteTests(unittest.TestCase):
             ("dark", "primary_container"): "#1d4875",
             ("light", "surface"): "#f8f9ff",
             ("dark", "surface"): "#111418",
-            ("light", "success"): "#2ec27e",
+            ("light", "success"): "#00713f",
             ("dark", "on_success"): "#00210f",
-            ("light", "warning"): "#e5a50a",
+            ("light", "warning"): "#785900",
         }
         for (mode, role), reference in expected.items():
             with self.subTest(mode=mode, role=role):
@@ -149,6 +149,37 @@ class BuiltinPaletteTests(unittest.TestCase):
         for roles in (light, dark):
             self.assertGreaterEqual(colors.contrast_ratio(roles["on_primary"], roles["primary"]), 3.0)
             self.assertGreaterEqual(colors.contrast_ratio(roles["on_surface"], roles["surface"]), 4.5)
+
+    def test_semantic_colors_are_readable_in_both_modes(self) -> None:
+        palette = build_builtin_palette("#755f45", "content")
+        for mode, roles in (("light", palette.light), ("dark", palette.dark)):
+            surface = roles["surface"]
+            for role in ("success", "warning", "error"):
+                with self.subTest(mode=mode, role=role):
+                    if mode == "light":
+                        # Text/status colors must stay legible on light
+                        # surfaces and on their own 10% status tint.
+                        self.assertGreaterEqual(
+                            colors.contrast_ratio(roles[role], surface), 4.5
+                        )
+                        tint_rgb = [
+                            round(surface_channel * 0.9 + role_channel * 0.1)
+                            for surface_channel, role_channel in zip(
+                                colors.hex_to_rgb(surface),
+                                colors.hex_to_rgb(roles[role]),
+                            )
+                        ]
+                        tint = colors.rgb_to_hex(*tint_rgb)
+                        self.assertGreaterEqual(
+                            colors.contrast_ratio(roles[role], tint), 4.5
+                        )
+                    else:
+                        self.assertGreaterEqual(
+                            colors.contrast_ratio(roles[role], surface), 4.5
+                        )
+                    self.assertGreaterEqual(
+                        colors.contrast_ratio(roles[f"on_{role}"], roles[role]), 4.5
+                    )
 
     def test_schemes_differ(self) -> None:
         primaries = {
