@@ -575,10 +575,12 @@ class MonetWindow(Adw.ApplicationWindow):
         self.contrast_row.connect("notify::value", self._on_contrast_changed)
         group.add(self.contrast_row)
 
-        # Accent folders -------------------------------------------------------
+        # Default icons: accent folders + modern legacy action icons --------
         self.accent_folders_row = Adw.SwitchRow()
         self.accent_folders_row.set_title("Accent-colored folders")
-        self.accent_folders_row.set_subtitle("Folders in your accent color")
+        self.accent_folders_row.set_subtitle(
+            "Folders in your accent color + modern legacy icons"
+        )
         self.accent_folders_row.connect(
             "notify::active", self._on_accent_folders_changed
         )
