@@ -95,7 +95,7 @@ button.monet-source {
   box-shadow: none;
 }
 .monet-preview-error {
-  color: #e5a50a;
+  color: @warning_color;
   font-size: 0.9em;
 }
 .monet-preview-hint {
