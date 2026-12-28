@@ -36,6 +36,12 @@ _RGB_RE = re.compile(
 )
 _COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
 
+# Stock GNOME Shell dials insensitive foregrounds down to 40-50% opacity,
+# which lands near 2.4-3.9:1 contrast once mapped onto Monet's tonal
+# surfaces.  Keep a readable floor while still reading as disabled.
+_DISABLED_FG_ALPHA_FLOOR = 0.65
+_DISABLED_MAX_TRANSPARENTIZE = 1.0 - _DISABLED_FG_ALPHA_FLOOR
+
 WARNING_HEXES = frozenset({"#cd9309", "#e5a50a"})
 RED_HEXES = frozenset(
     {
@@ -114,7 +120,7 @@ _KNOWN_SECTIONS = frozenset(
 )
 
 # Sections that are rendered over dark system surfaces even in the light
-# variant (overview, OSDs, app switcher, lock screen, keyboard, Looking Glass).
+# variant (OSDs, app switcher, lock screen, keyboard, Looking Glass).
 _DARK_SECTIONS = frozenset(
     {
         "OSD Elements",
@@ -124,6 +130,15 @@ _DARK_SECTIONS = frozenset(
         "Pad OSD",
         "App Switcher",
         "Workspace Switcher",
+        "On-screen Keyboard",
+        "Looking Glass",
+    }
+)
+
+# Overview sections follow the active mode: dark in dark mode, light in
+# light mode (their stock light-template colors map through light roles).
+_OVERVIEW_SECTIONS = frozenset(
+    {
         "OVERVIEW",
         "Window Picker",
         "Search",
@@ -133,43 +148,23 @@ _DARK_SECTIONS = frozenset(
         "Workspace pager",
         "Workspace animation",
         "Tiled window previews",
-        "On-screen Keyboard",
-        "Looking Glass",
     }
 )
 
-# Selectors that always sit on a dark surface, including parts of the Top Bar
-# and the trailing login/lock-screen block.
-_DARK_SELECTOR_TOKENS = (
+# Selectors that always sit on a dark surface in both modes, including
+# parts of the Top Bar and the trailing login/lock-screen block.  The
+# overview panel itself ("#panel:overview") stays dark in light mode too,
+# matching stock Shell.
+_ALWAYS_DARK_SELECTOR_TOKENS = (
     ".unlock-dialog",
-    ".login-dialog",
     ".unlock-screen",
-    ".login-screen",
     "#lockdialoggroup",
     ".screen-shield-background",
     ".unlock-dialog-",
-    ".login-dialog-",
-    ".conflicting-session-dialog",
-    ".user-widget",
-    "#overviewgroup",
-    ".overview-tile",
-    ".grid-search-result",
-    ".app-folder",
-    ".app-grid-running-dot",
-    ".search-",
-    ".list-search-result",
-    "#searchresults",
-    "#dash",
-    ".dash-",
-    ".workspace-thumbnail",
-    ".page-indicator",
-    ".system-action-icon",
-    ".page-navigation-",
     ".ripple-pointer-location",
     ".pie-timer",
     ".magnifier-zoom-region",
     ".select-area-rubberband",
-    ".screenshot-ui-",
     ".switcher-",
     ".workspace-switcher",
     ".ws-switcher-",
@@ -179,14 +174,43 @@ _DARK_SELECTOR_TOKENS = (
     ".word-suggestions",
     "#lookingglass",
     ".lg-",
+    "#panel.unlock-screen",
+)
+
+# Overview selectors follow the active mode (dark context only in dark mode).
+_OVERVIEW_SELECTOR_TOKENS = (
+    "#panel:overview",
+    "#panel.login-screen",
+    ".login-screen",
+    ".login-dialog",
+    ".login-dialog-",
     ".login-dialog-button",
     ".login-dialog-user-list",
     ".login-dialog-not-listed",
     ".login-dialog-auth",
-    "#panel:overview",
-    "#panel.unlock-screen",
-    "#panel.login-screen",
+    ".conflicting-session-dialog",
+    ".user-widget",
+    "#overviewgroup",
+    ".overview-tile",
+    ".grid-search-result",
+    ".app-folder",
+    ".app-grid-running-dot",
+    ".search-",
+    "#searchentry",
+    ".list-search-result",
+    "#searchresults",
+    ".quick-toggle",
+    ".quick-settings",
+    "#dash",
+    ".dash-",
+    ".workspace-thumbnail",
+    ".page-indicator",
+    ".system-action-icon",
+    ".page-navigation-",
+    ".screenshot-ui-",
 )
+
+_DARK_SELECTOR_TOKENS = _ALWAYS_DARK_SELECTOR_TOKENS + _OVERVIEW_SELECTOR_TOKENS
 
 # CSS color keywords used by the Shell stylesheet (they are not hex literals).
 _KEYWORD_HEXES = {
@@ -485,6 +509,63 @@ def _map_hex(value: str, hint: str, ctx: _Context) -> str:
 
     lum = _hex_luminance(original)
 
+    # The overview backdrop follows the active mode's surface instead of
+    # the stock near-black scrim (#222226 in both stock variants), which
+    # otherwise keeps the light-mode overview dark.
+    if "#overviewgroup" in selector and hint == "bg":
+        return ctx.roles["surface"]
+
+    # Workspace indicator dots are near-white in both stock variants
+    # (for dark panels); on a light overview backdrop they must flip to
+    # the mode's on-surface or they vanish.
+    if ".workspace-dot" in selector and hint == "bg":
+        return ctx.roles["on_surface"]
+
+    # Running-app indicators under dash icons carry the accent, so they
+    # stay visible (and on-brand) on both light and dark dash pills.
+    if "running-dot" in selector and hint == "bg":
+        return ctx.roles["primary"]
+
+    # Screenshot selection resize handles are white in both stock
+    # variants (for dark scrims); flip with the mode so they stay
+    # visible: dark handles on light, light handles on dark.
+    if "screenshot-ui-area-selector-handle" in selector and hint == "bg":
+        return ctx.roles["on_surface"]
+
+    # Popover/menu canvases sit one surface step below the cards they
+    # host, so stacked notifications (surface_container → high →
+    # highest) stay visibly layered above their backdrop in dark mode.
+    if ctx.dark_context and hint == "bg" and "popup-menu-content" in selector:
+        return ctx.roles["surface_container_low"]
+
+    # Stacked notifications echo the top card: each layer sits one
+    # surface-container step below the previous one (never darker than
+    # the popover backdrop), mirroring stock Adwaita's subtle stacked
+    # cards instead of collapsing into one tone or jumping to near-black.
+    if ":second-in-stack" in selector and hint == "bg":
+        return ctx.roles[
+            "surface_container_high" if ctx.dark_context else "surface_container_low"
+        ]
+    if ":lower-in-stack" in selector:
+        if hint == "bg":
+            return ctx.roles["surface_container"]
+        if hint == "border":
+            # Stock light stack draws a hairline just below its fill;
+            # use the next container step for the same subtlety.
+            return ctx.roles[
+                "outline_variant" if ctx.dark_context else "surface_container_high"
+            ]
+
+    # Screenshot/window close buttons: accent-tinted circle with a
+    # contrasting glyph, instead of the stock neutral dark gray (whose
+    # rgba background also escaped the light-mode flip, leaving a dark
+    # glyph on a dark circle).
+    if ".screenshot-ui-close-button" in selector or ".window-close" in selector:
+        if hint == "bg":
+            return ctx.roles["primary_container"]
+        if hint == "fg":
+            return ctx.roles["on_primary_container"]
+
     # Filled indicators that deliberately use light text on a colored fill.
     if hint == "fg" and lum >= 0.5:
         if "screen-recording-indicator" in selector:
@@ -527,9 +608,22 @@ def _map_hex(value: str, hint: str, ctx: _Context) -> str:
 
     # Normal light context.
     if hint == "bg":
+        # Overview/login surfaces follow the mode fully: even very dark
+        # template colors (dash pill, search field, folder tiles — dark
+        # in both stock variants) map to light surfaces instead of
+        # delegating to the dark palette.
+        if any(token in selector for token in _OVERVIEW_SELECTOR_TOKENS):
+            return _map_light_background(lum, light_roles, light_roles)
         return _map_light_background(lum, light_roles, dark_roles)
     if hint == "mix_fg":
         return dark_roles["on_surface"] if lum >= 0.5 else light_roles["on_surface"]
+    # Overview content sits on the mode surface in light mode (the
+    # backdrop is light now), so white template text must become dark:
+    # the generic lum>=0.5 rule below would keep it near-white.
+    if hint == "fg" and lum >= 0.5 and any(
+        token in selector for token in _OVERVIEW_SELECTOR_TOKENS
+    ):
+        return light_roles["on_surface"]
     if lum < 0.07:
         return light_roles["on_surface"]
     if lum < 0.5:
@@ -626,19 +720,102 @@ def _rewrite_mix(args: list[str], ctx: _Context) -> str:
     return "st-mix(" + ",".join(values) + ")"
 
 
+def _rgb_call(target: str, alpha: str | None) -> str:
+    target_red, target_green, target_blue = colors.hex_to_rgb(target)
+    if alpha is not None:
+        return f"rgba({target_red}, {target_green}, {target_blue}, {alpha})"
+    return f"rgb({target_red}, {target_green}, {target_blue})"
+
+
+def _is_insensitive(ctx: _Context) -> bool:
+    return ":insensitive" in ctx.selector.lower()
+
+
+def _clamp_disabled_alpha(alpha: str | None) -> str | None:
+    """Raise an insensitive foreground alpha to the readability floor."""
+    if alpha is None:
+        return None
+    try:
+        value = float(alpha)
+    except ValueError:
+        return alpha
+    if value < _DISABLED_FG_ALPHA_FLOOR:
+        return f"{_DISABLED_FG_ALPHA_FLOOR:g}"
+    return alpha
+
+
+def _clamp_disabled_transparentize(value: str) -> str:
+    """Cap ``st-transparentize`` removal so disabled text keeps its floor."""
+    match = re.fullmatch(r"\s*(\d*\.?\d+)\s*(%?)\s*", value)
+    if not match:
+        return value
+    number = float(match.group(1))
+    if match.group(2):
+        if number > _DISABLED_MAX_TRANSPARENTIZE * 100:
+            return f"{_DISABLED_MAX_TRANSPARENTIZE * 100:g}%"
+        return value
+    if number > _DISABLED_MAX_TRANSPARENTIZE:
+        return f"{_DISABLED_MAX_TRANSPARENTIZE:g}"
+    return value
+
+
 def _rewrite_rgb(match: re.Match[str], hint: str, ctx: _Context) -> str | None:
     red, green, blue = (int(match.group(1)), int(match.group(2)), int(match.group(3)))
     if max(red, green, blue) > 255:
         return None
     source = f"#{red:02x}{green:02x}{blue:02x}"
-    if source not in WARNING_HEXES | RED_HEXES | ORANGE_HEXES:
-        return None
-    target = _map_hex(source, hint, ctx)
-    target_red, target_green, target_blue = colors.hex_to_rgb(target)
     alpha = match.group(4)
-    if alpha is not None:
-        return f"rgba({target_red}, {target_green}, {target_blue}, {alpha})"
-    return f"rgb({target_red}, {target_green}, {target_blue})"
+    if hint == "fg" and alpha is not None and _is_insensitive(ctx):
+        alpha = _clamp_disabled_alpha(alpha)
+    if source in WARNING_HEXES | RED_HEXES | ORANGE_HEXES:
+        return _rgb_call(_map_hex(source, hint, ctx), alpha)
+
+    # Remaining rgba() literals are neutral overlays (text, borders,
+    # state washes, tooltips and shades).  Re-express them through the
+    # active palette while keeping the stock alpha so tints and state
+    # strengths stay familiar, but no stock neutral leaks through.
+    if max(red, green, blue) - min(red, green, blue) > 12:
+        return None
+    selector = ctx.selector.lower()
+    # Close buttons get the accent-container treatment from _map_hex.
+    if "screenshot-ui-close-button" in selector or ".window-close" in selector:
+        return _rgb_call(_map_hex(source, hint, ctx), alpha)
+
+    lum = _hex_luminance(source)
+    roles = ctx.roles
+    if not ctx.dark_context:
+        if lum < 0.5:
+            # Dark chip backgrounds on light overview/login surfaces
+            # (dash tooltip and friends) flip to light surfaces like the
+            # equivalent hex colors; lighter washes become state layers.
+            try:
+                opaque_enough = alpha is None or float(alpha) >= 0.6
+            except ValueError:
+                opaque_enough = False
+            if (
+                hint == "bg"
+                and opaque_enough
+                and any(token in selector for token in _OVERVIEW_SELECTOR_TOKENS)
+            ):
+                target = _map_hex(source, hint, ctx)
+            elif lum < 0.10:
+                target = roles["on_surface"]
+            else:
+                target = roles["on_surface_variant"]
+        else:
+            # White overlays and text in light contexts invert to a dark
+            # on-surface wash (visible state layers, readable hints).
+            target = roles["on_surface"]
+    else:
+        if lum >= 0.5:
+            target = roles["on_surface"]
+        elif lum >= 0.15:
+            target = roles["on_surface_variant"]
+        else:
+            # Dark scrims/shades and chip bases on dark surfaces use the
+            # deepest palette surface instead of stock black/grey.
+            target = roles["surface_container_lowest"]
+    return _rgb_call(target, alpha)
 
 
 def _rewrite_value(value: str, hint: str, ctx: _Context) -> str:
@@ -692,7 +869,15 @@ def _rewrite_value(value: str, hint: str, ctx: _Context) -> str:
                             out.append(_rewrite_mix(args, ctx))
                         else:
                             rewritten = [_rewrite_value(args[0], hint, ctx)]
-                            rewritten.extend(args[1:])
+                            rest = list(args[1:])
+                            if (
+                                name == "st-transparentize"
+                                and hint == "fg"
+                                and rest
+                                and _is_insensitive(ctx)
+                            ):
+                                rest[0] = _clamp_disabled_transparentize(rest[0])
+                            rewritten.extend(rest)
                             out.append(name + "(" + ",".join(rewritten) + ")")
                         index = end + 1
                         continue
@@ -758,16 +943,29 @@ def _rewrite_body(body: str, ctx: _Context) -> str:
     return "".join(out)
 
 
-def _selector_is_dark(selector: str, section: str) -> bool:
+def _selector_is_dark(selector: str, section: str, mode: str = "dark") -> bool:
     lowered = selector.lower()
-    if any(token in lowered for token in _DARK_SELECTOR_TOKENS):
+    if any(token in lowered for token in _ALWAYS_DARK_SELECTOR_TOKENS):
         return True
+    # Overview/login/quick-settings selectors follow the active mode even
+    # when they live in nominally dark sections (Lockscreen Elements,
+    # System Elements): in light mode their surfaces are light, so the
+    # dark palette mapping would leave dark chips with mismatched text.
+    if any(token in lowered for token in _OVERVIEW_SELECTOR_TOKENS):
+        return mode == "dark" and not _is_overview_light_selector(lowered)
     if section in _DARK_SECTIONS:
-        stripped = lowered.strip()
-        if any(stripped.startswith(item) or f"{item} " in stripped for item in _OVERVIEW_LIGHT_SELECTORS):
-            return False
-        return True
+        return not _is_overview_light_selector(lowered)
+    if mode == "dark" and section in _OVERVIEW_SECTIONS:
+        return not _is_overview_light_selector(lowered)
     return False
+
+
+def _is_overview_light_selector(lowered: str) -> bool:
+    stripped = lowered.strip()
+    return any(
+        stripped.startswith(item) or f"{item} " in stripped
+        for item in _OVERVIEW_LIGHT_SELECTORS
+    )
 
 
 def _section_from_comment(comment: str) -> str | None:
@@ -857,7 +1055,7 @@ def render_shell_css(palette: Palette, mode: str, template: str | None = None) -
         # roles that match its actual surface.
         parts = [part.strip() for part in _split_selectors(selector) if part.strip()]
         if len(parts) > 1 and mode != "dark":
-            flags = [_selector_is_dark(part, section) for part in parts]
+            flags = [_selector_is_dark(part, section, mode) for part in parts]
             if any(flag != flags[0] for flag in flags):
                 groups: list[tuple[bool, list[str]]] = []
                 positions: dict[bool, int] = {}
@@ -874,14 +1072,62 @@ def render_shell_css(palette: Palette, mode: str, template: str | None = None) -
                 index = body_end + 1
                 continue
 
-        dark_context = mode == "dark" or _selector_is_dark(selector, section)
+        dark_context = mode == "dark" or _selector_is_dark(selector, section, mode)
         out.append(_render_rule(selector, body, palette, mode, dark_context))
         index = body_end + 1
+
+    if ".message:hover" in css:
+        roles = palette.roles(mode)
+        # Notification cards: stock hover/active derive from the generic
+        # widget base instead of the card surface, leaving hover nearly
+        # invisible in dark mode and flat neutral gray in light mode.  Use
+        # seed-tinted surface steps one level from the top card instead.
+        if mode == "dark":
+            hover_bg = roles["surface_variant"]
+            active_bg = f"st-mix({roles['on_surface']}, {roles['surface_variant']}, 8%)"
+        else:
+            hover_bg = roles["surface_container_low"]
+            active_bg = roles["surface_container"]
+        out.append(
+            "\n/* Monet GNOME: notification card hover/active state layers. */\n"
+            ".message:hover {\n"
+            f"  background-color: {hover_bg};\n"
+            "}\n"
+            ".message:active,\n"
+            ".message:active:hover {\n"
+            f"  background-color: {active_bg};\n"
+            "}\n"
+        )
+        if mode == "light":
+            # Lock-screen notifications stay on the dark palette.
+            dark_roles = palette.dark
+            dark_hover = dark_roles["surface_variant"]
+            dark_active = (
+                f"st-mix({dark_roles['on_surface']}, {dark_roles['surface_variant']}, 8%)"
+            )
+            out.append(
+                ".unlock-dialog .message:hover {\n"
+                f"  background-color: {dark_hover};\n"
+                "}\n"
+                ".unlock-dialog .message:active,\n"
+                ".unlock-dialog .message:active:hover {\n"
+                f"  background-color: {dark_active};\n"
+                "}\n"
+            )
+
+    roles = palette.roles(mode)
+
+    if "#dash .dash-item-container" in css:
+        out.append(
+            "\n/* Monet GNOME: subtle shadow behind dash icons only. */\n"
+            "#dash .dash-item-container StIcon {\n"
+            f"  icon-shadow: 0 1px 3px {_rgb_call(roles['shadow'], '0.25')};\n"
+            "}\n"
+        )
 
     # Material 3 switch indicators: the stock handle is a near-white
     # circle; use a muted knob on the off track and the on-accent knob on
     # the accent track. Track and border styling stays stock.
-    roles = palette.roles(mode)
     out.append(
         "\n/* Monet GNOME: Material 3 toggle-switch indicators. */\n"
         ".toggle-switch .handle {\n"
