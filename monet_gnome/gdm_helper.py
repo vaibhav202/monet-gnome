@@ -658,8 +658,11 @@ def _write_dconf(
     interface: dict[str, str] | None = None,
 ) -> None:
     dconf_dir = _p(root, DCONF_DIR)
-    if not dconf_dir.is_dir():
-        raise RuntimeError(f"GDM dconf directory not found: {DCONF_DIR}")
+    try:
+        dconf_dir.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        if not dconf_dir.is_dir():
+            raise RuntimeError(f"GDM dconf directory not found: {DCONF_DIR}")
     _atomic_write(_p(root, DCONF_FILE), dconf_text(wallpaper_uri, interface), 0o644)
 
 
