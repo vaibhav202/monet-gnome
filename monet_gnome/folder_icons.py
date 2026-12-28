@@ -1,16 +1,22 @@
-"""Accent-tinted default folder icons.
+"""Monet's per-user icon theme for the default Adwaita icon family.
 
-Monet's only icon-theme intervention: a tiny per-user theme that inherits
-the default Adwaita icon theme and overrides just the folder glyphs
-(``folder``, ``folder-open``, ``inode-directory`` and Adwaita's special
-place folders such as ``user-desktop``/``folder-documents``) recolored
-from the system Adwaita artwork into the active Monet accent.  It only
-applies while the Adwaita family is the selected icon theme; third-party
-themes keep their own folder designs untouched.  The source SVGs and
-PNG are read from the installed Adwaita theme at apply time and recolored
-in OKLCH (accent hue/chroma, source lightness preserved), so nothing
-icon-artwork is vendored or redistributed and every other icon keeps
-following the user's chosen theme.
+Two small interventions, both generated at apply time from the system's
+installed Adwaita artwork (nothing is vendored or redistributed):
+
+* Folder glyphs (``folder``, ``folder-open``, ``inode-directory`` and
+  Adwaita's special place folders such as ``user-desktop``/``folder-documents``)
+  are recolored into the active Monet accent.  PNG folders are tinted in
+  OKLCH just like the SVGs.
+* Modern fallback icons for legacy action names that Adwaita 48+ no longer
+  ships as full-color artwork.  GTK3/Qt apps still request names such as
+  ``document-open``, ``gtk-ok`` or ``dialog-cancel``; without an override
+  GTK's embedded classic bitmaps show up.  Monet renders Adwaita's installed
+  symbolic artwork into concrete monochrome SVGs in the current palette
+  foreground (preserving semantic accent colors), so those apps get modern
+  palette-colored icons instead.
+
+It only applies while the Adwaita family is the selected icon theme;
+third-party themes keep their own artwork untouched.
 """
 
 from __future__ import annotations
@@ -33,8 +39,8 @@ KEY = "icon-theme"
 STATE_KEY = "accent-folders.icon-theme"
 INDEX_NAME = "index.theme"
 DEFAULT_ICON_THEME = "Adwaita"
-# Accent folders only apply on the default GNOME icon theme.  Third-party
-# themes (Papirus etc.) have their own folder designs and are left alone.
+# Accent folders and legacy action fallbacks only apply on the default GNOME
+# icon theme.  Third-party themes (Papirus etc.) keep their own artwork.
 ADWAITA_FAMILY = ("Adwaita", "Adwaita-dark")
 
 # Legacy MonetMaterialSymbols theme (removed feature): migrated on apply.
@@ -49,6 +55,9 @@ _THEME_NAME_RE = re.compile(r"[A-Za-z0-9._-]+")
 # overrides the Desktop icon on the desktop stays blue while every other
 # folder follows the accent.
 _SPECIAL_PLACE_ICONS = (
+    # folder-bookmarks exists only as a 16x16 PNG in current Adwaita, so its
+    # scalable entry is skipped automatically while the raster is tinted.
+    "folder-bookmarks",
     "folder-documents",
     "folder-download",
     "folder-drag-accept",
@@ -62,6 +71,68 @@ _SPECIAL_PLACE_ICONS = (
     "user-desktop",
     "user-home",
 )
+
+# Legacy/stock icon names requested by GTK3 and Qt (the GTK platform theme
+# renders gtk-* stock ids; Qt/KDE widgets ask for dialog-* and
+# edit-clear-locationbar).  Adwaita's symbolic set has no file under these
+# exact names, so map each one onto the matching installed symbolic icon.
+_LEGACY_ALIASES = {
+    "gtk-apply": "object-select",
+    "gtk-cancel": "window-close",
+    "gtk-caps-lock-warning": "dialog-warning",
+    "gtk-close": "window-close",
+    "gtk-color-picker": "color-select",
+    "gtk-connect": "network-transmit-receive",
+    "gtk-convert": "object-rotate-right",
+    "gtk-delete": "edit-delete",
+    "gtk-dialog-error": "dialog-error",
+    "gtk-dialog-info": "dialog-information",
+    "gtk-dialog-question": "dialog-question",
+    "gtk-dialog-warning": "dialog-warning",
+    "gtk-disconnect": "network-offline",
+    "gtk-edit": "document-edit",
+    "gtk-index": "view-list",
+    "gtk-no": "window-close",
+    "gtk-ok": "object-select",
+    "gtk-open": "folder-open",
+    "gtk-page-setup": "document-page-setup",
+    "gtk-preferences": "preferences-system",
+    "gtk-save": "document-save",
+    "gtk-select-color": "color-select",
+    "gtk-select-font": "font-select",
+    "gtk-undelete": "edit-undo",
+    "gtk-undelete-rtl": "edit-undo-rtl",
+    "gtk-yes": "object-select",
+    "dialog-apply": "object-select",
+    "dialog-cancel": "window-close",
+    "dialog-close": "window-close",
+    "dialog-no": "window-close",
+    "dialog-ok": "object-select",
+    "dialog-ok-apply": "object-select",
+    "dialog-yes": "object-select",
+    "edit-clear-locationbar": "edit-clear",
+    "edit-clear-locationbar-rtl": "edit-clear-rtl",
+    "format-text-direction": "format-text-direction",
+    "format-text-direction-ltr": "format-text-direction-ltr",
+    "format-text-direction-rtl": "format-text-direction-rtl",
+    # Remaining GTK3 built-in action names that have no same-name symbolic
+    # file, plus common KDE/Kirigami action names.
+    "gtk-dnd": "document-send",
+    "gtk-dnd-multiple": "edit-copy",
+    "gtk-orientation-landscape": "orientation-landscape",
+    "gtk-orientation-portrait": "orientation-portrait-left",
+    "gtk-orientation-reverse-landscape": "orientation-landscape-inverse",
+    "gtk-orientation-reverse-portrait": "orientation-portrait-right",
+    "application-menu": "open-menu",
+    "configure": "preferences-system",
+    "preferences-desktop": "preferences-system",
+    "mail-reply": "mail-reply-sender",
+    "preferences-desktop-notifications": "preferences-system-notifications",
+    "preferences-desktop-privacy": "preferences-system-privacy",
+    "preferences-desktop-default-applications": "preferences-desktop-apps",
+    "document-export": "document-save",
+    "document-import": "document-open",
+}
 
 # (source subdir in Adwaita, filename) -> same relative path in our theme.
 _SOURCES = (
@@ -109,8 +180,8 @@ def _adwaita_dir() -> Path | None:
 
 def available() -> tuple[bool, str]:
     if _adwaita_dir() is not None:
-        return True, "Default GNOME folders tinted with the accent color"
-    return False, "Adwaita icon theme not found for folder tinting"
+        return True, "Accent folders + modern legacy action icons"
+    return False, "Adwaita icon theme not found for accent folders and legacy icons"
 
 
 def has_state(state: State) -> bool:
@@ -161,6 +232,107 @@ def recolor_svg(text: str, accent_hex: str) -> str:
     return _HEX_RE.sub(replace, text)
 
 
+_SVG_HEX_RE = re.compile(
+    r"#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{4}|[0-9a-fA-F]{3})(?![0-9a-fA-F])"
+)
+
+
+def _symbolic_index(adwaita: Path) -> dict[str, Path]:
+    """Map symbolic base names to their installed Adwaita SVG."""
+    root = adwaita / "symbolic"
+    if not root.is_dir():
+        return {}
+    index: dict[str, Path] = {}
+    for path in sorted(root.rglob("*.svg")):
+        stem = path.stem
+        base: str | None = None
+        if stem.endswith("-symbolic-rtl"):
+            base = stem[: -len("-symbolic-rtl")] + "-rtl"
+        elif stem.endswith("-rtl-symbolic"):
+            base = stem[: -len("-rtl-symbolic")] + "-rtl"
+        elif stem.endswith("-symbolic"):
+            base = stem[: -len("-symbolic")]
+        if base:
+            index.setdefault(base, path)
+    return index
+
+
+def _fullcolor_names(adwaita: Path) -> set[str]:
+    """Names Adwaita already ships as full-color (non-symbolic) icons."""
+    names: set[str] = set()
+    for path in adwaita.rglob("*"):
+        if path.suffix not in (".svg", ".png"):
+            continue
+        relative = path.relative_to(adwaita)
+        if relative.parts and relative.parts[0] == "symbolic":
+            continue
+        if "-symbolic" in path.stem or ".symbolic." in path.name:
+            continue
+        names.add(path.stem)
+    return names
+
+
+def legacy_icon_sources(adwaita: Path) -> dict[str, Path]:
+    """Legacy action names -> installed Adwaita symbolic source.
+
+    Every symbolic icon without a full-color counterpart is emitted under its
+    base name, plus the explicit GTK/Qt stock-id aliases.  That covers the
+    names GTK3's built-in fallback and Qt's GTK platform theme request
+    (``document-open``, ``gtk-ok``, ``dialog-cancel``, ...), while leaving
+    Adwaita's real full-color icons untouched.
+    """
+    symbolic = _symbolic_index(adwaita)
+    fullcolor = _fullcolor_names(adwaita)
+    sources = {
+        name: path for name, path in symbolic.items() if name not in fullcolor
+    }
+    for name, target in _LEGACY_ALIASES.items():
+        if name in fullcolor:
+            continue
+        source = symbolic.get(target)
+        if source is not None:
+            sources[name] = source
+    return sources
+
+
+def _hex_rgb(value: str) -> tuple[int, int, int]:
+    digits = value.lstrip("#")
+    if len(digits) in (3, 4):
+        digits = "".join(char * 2 for char in digits[:3])
+    else:
+        digits = digits[:6]
+    return int(digits[0:2], 16), int(digits[2:4], 16), int(digits[4:6], 16)
+
+
+def recolor_symbolic_svg(
+    text: str, foreground_hex: str, background_hex: str | None = None
+) -> str:
+    """Render symbolic Adwaita artwork in the palette foreground.
+
+    Neutral inks become ``foreground_hex``, near-white cut-out details become
+    ``background_hex`` and chromatic semantic accents (error red, warning
+    orange, success green) are preserved.
+    """
+    foreground = foreground_hex.lower()
+    background = (background_hex or foreground_hex).lower()
+
+    def replace(match: re.Match[str]) -> str:
+        value = match.group(0)
+        red, green, blue = _hex_rgb(value)
+        spread = max(red, green, blue) - min(red, green, blue)
+        if spread >= 28:
+            return value
+        if min(red, green, blue) >= 240:
+            return background
+        return foreground
+
+    out = _SVG_HEX_RE.sub(replace, text).replace("currentColor", foreground)
+    # Unpainted shapes default to black in SVG; inherit the foreground instead.
+    if "<svg" in out and not re.search(r"<svg\b[^>]*\bfill\s*=", out, re.S):
+        out = re.sub(r"<svg\b", f'<svg fill="{foreground}"', out, count=1)
+    return out
+
+
 def _recolor_png(data: bytes, accent_hex: str) -> bytes | None:
     try:
         import gi
@@ -191,7 +363,7 @@ def _recolor_png(data: bytes, accent_hex: str) -> bytes | None:
                 key = (pixels[offset], pixels[offset + 1], pixels[offset + 2])
                 if key not in cache:
                     lightness, chroma, _hue = colors.hex_to_oklch(
-                        colors.rgb_to_hex(key[0] / 255, key[1] / 255, key[2] / 255)
+                        colors.rgb_to_hex(key[0], key[1], key[2])
                     )
                     if chroma < 0.02:
                         cache[key] = key
@@ -235,7 +407,7 @@ def _cleanup_legacy(state: State) -> str | None:
     """Remove the old MonetMaterialSymbols per-user theme, if present.
 
     Returns the icon theme it had originally replaced, when known and
-    still sane, so folder tinting can inherit it instead of Adwaita.
+    still sane, so accent folders can inherit it instead of Adwaita.
     """
     original = state.data.get("original", {}).pop(LEGACY_STATE_KEY, None)
     state.data.get("files", {}).pop(str(legacy_theme_dir() / INDEX_NAME), None)
@@ -256,7 +428,7 @@ def _index_text(inherits: str, installed_dirs: list[str]) -> str:
     lines = [
         "[Icon Theme]",
         f"Name={THEME_NAME}",
-        "Comment=Default GNOME folders tinted with the Monet accent.",
+        "Comment=Default GNOME folders and modern legacy icons themed by Monet.",
         f"Inherits={inherits},hicolor",
         "Directories=" + ",".join(installed_dirs),
         "",
@@ -271,18 +443,39 @@ def _index_text(inherits: str, installed_dirs: list[str]) -> str:
     return "\n".join(lines)
 
 
-def apply_theme(state: State, accent_hex: str) -> tuple[bool, list[str]]:
-    """Install the accent folders when the Adwaita family is selected.
+def _default_icon_colors() -> tuple[str, str]:
+    """Session-mode fallback when a caller does not pass palette colors."""
+    scheme = (
+        gsettings.get_string(SCHEMA, "color-scheme", "")
+        if gsettings.has_key(SCHEMA, "color-scheme")
+        else ""
+    )
+    if scheme == "prefer-dark":
+        return "#f2f2f2", "#1d1d1d"
+    return "#1d1d1d", "#fafafa"
+
+
+def apply_theme(
+    state: State,
+    accent_hex: str,
+    foreground_hex: str | None = None,
+    background_hex: str | None = None,
+) -> tuple[bool, list[str]]:
+    """Install the accent folders + legacy fallback icons for Adwaita.
 
     Returns ``(applied, warnings)``.  When the user has picked a
     third-party icon theme, Monet steps aside: any previously installed
     MonetAccentFolders theme is removed (restoring the user's own theme
     selection if ours was active) and ``applied`` is False.
     """
+    if foreground_hex is None or background_hex is None:
+        default_foreground, default_background = _default_icon_colors()
+        foreground_hex = foreground_hex or default_foreground
+        background_hex = background_hex or default_background
     warnings: list[str] = []
     adwaita = _adwaita_dir()
     if adwaita is None:
-        return False, ["Adwaita icon theme not found for folder tinting"]
+        return False, ["Adwaita icon theme not found for accent folders and legacy icons"]
 
     with _install_lock():
         legacy_original = None
@@ -341,6 +534,24 @@ def apply_theme(state: State, accent_hex: str) -> tuple[bool, list[str]]:
                 atomic_write(destination, tinted, mode=0o644)
             else:
                 continue
+            generated.add(destination)
+            if subdir not in installed_dirs:
+                installed_dirs.append(subdir)
+
+        legacy_sources = legacy_icon_sources(adwaita)
+        for name, source in sorted(legacy_sources.items()):
+            try:
+                source_text = source.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                continue
+            subdir = "scalable/actions"
+            destination = target / subdir / f"{name}.svg"
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write(
+                destination,
+                recolor_symbolic_svg(source_text, foreground_hex, background_hex),
+                mode=0o644,
+            )
             generated.add(destination)
             if subdir not in installed_dirs:
                 installed_dirs.append(subdir)
