@@ -67,16 +67,27 @@ class ZedTests(unittest.TestCase):
         self.assertEqual(
             [theme["appearance"] for theme in data["themes"]], ["light", "dark"]
         )
-        for theme in data["themes"]:
+        for theme, mode_theme in zip(
+            data["themes"], (self.document.light, self.document.dark)
+        ):
             style = theme["style"]
             self.assertGreaterEqual(len(style), 140)
             self.assertIn("syntax", style)
             self.assertIn("terminal.ansi.bright_magenta", style)
             self.assertIn("search.active_match_background", style)
             self.assertEqual(style["background.appearance"], "opaque")
-            self.assertEqual(style["border.transparent"], "#00000000")
-            self.assertEqual(style["ghost_element.background"], "#00000000")
-            self.assertEqual(style["scrollbar.track.background"], "#00000000")
+            # Transparent tokens keep the palette's RGB instead of a
+            # stock literal black.
+            self.assertEqual(
+                style["border.transparent"], f"{mode_theme.ui['outline_variant']}00"
+            )
+            self.assertEqual(
+                style["ghost_element.background"], f"{mode_theme.ui['surface']}00"
+            )
+            self.assertEqual(
+                style["scrollbar.track.background"], f"{mode_theme.ui['surface']}00"
+            )
+            self.assertNotIn("#00000000", style.values())
             self.assertEqual(len(style["accents"]), 6)
             self.assertEqual(len(style["players"]), 8)
             for name, value in style.items():
