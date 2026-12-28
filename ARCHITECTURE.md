@@ -15,8 +15,9 @@ and portable app formats (Ptyxis, Zed, VS Code, Firefox).
    third-party apps get their own native theme files.
 3. **Generate from the system at apply time.** Shell CSS is rewritten
    from the *installed* system stylesheet (e.g. Yaru on Ubuntu), folder
-   icons are recolored from the *installed* Adwaita artwork. Nothing
-   system-owned is vendored, so distro themes keep working.
+   icons and legacy action fallbacks are recolored from the *installed*
+   Adwaita artwork. Nothing system-owned is vendored, so distro themes
+   keep working.
 4. **Everything reversible.** Every change records originals/backups in
    `State` (`state.py`); reset restores exactly what Monet touched and
    nothing else. User CSS outside Monet's marked blocks is preserved.
@@ -78,9 +79,9 @@ and portable app formats (Ptyxis, Zed, VS Code, Firefox).
      `install.sh --with-matugen`, never vendored); image-mode panics
      fall back to seed-mode retry.
 3. **ThemeDocument**: normalizes either provider's roles into light +
-   dark documents with `ui`, `terminal` and `syntax` token sets. App
-   adapters in `ptyxis.py`, `zed.py`, `vscode.py`, `firefox.py` consume
-   only this document.
+   dark documents with `ui`, `terminal` and `syntax` token sets. App and
+   scheme adapters in `ptyxis.py`, `zed.py`, `vscode.py`, `firefox.py`,
+   `text_editor.py` and `kde_scheme.py` consume only this document.
 
 ## Backends (in apply order)
 
@@ -90,10 +91,10 @@ and portable app formats (Ptyxis, Zed, VS Code, Firefox).
 | `gtk3` | GTK3 | CSS layer (legacy + modern token names) on bundled adw-gtk3 base (`data/themes`, LGPL-2.1, installed per-user at apply) |
 | `ptyxis`, `zed`, `vscode`, `firefox` | Apps | Native theme files; Firefox prefers Pywalfox when ready, CSS fallback otherwise |
 | `text-editor` | GNOME Text Editor | GtkSourceView light/dark schemes in the user styles dir + `style-scheme` setting |
-| `qt` | Qt apps | `environment.d` + user-manager env (`QT_QPA_PLATFORMTHEME=gtk3`) |
-| `flatpak` | Sandboxed apps | User overrides for GTK config dirs + Qt env |
+| `qt` | Qt apps | `environment.d` + user-manager/D-Bus activation env (`QT_QPA_PLATFORMTHEME=gtk3`), optional `QT_STYLE_OVERRIDE`, and KDE `Monet.colors` + `kdeglobals` selection |
+| `flatpak` | Sandboxed apps | User overrides for GTK/KDE config dirs + Qt platform env |
 | `shell` | GNOME Shell | Stylesheet generated from the active system theme, loaded by Monet's per-user Shell extension (`shell_extension.py`, also active on lock screen) |
-| `accent-folders` | Folder icons | `MonetAccentFolders` theme inheriting the user's theme; Adwaita folder artwork recolored runtime (`folder_icons.py`) |
+| `accent-folders` | Default icons | `MonetAccentFolders` theme inheriting the user's theme; Adwaita folders + modern symbolic legacy action fallbacks generated at runtime (`folder_icons.py`) |
 | `gdm` | Login screen | Root helper (below) |
 | `accent` | GNOME accent | Nearest named accent to the seed |
 
@@ -166,5 +167,5 @@ app/daemon use the installed copy under `~/.local/share/monet-gnome`).
 
 ## Known limitations / open decisions
 
-Tracked in [`MILESTONES.md`](MILESTONES.md) — notably the adw-gtk3
-`gtk-4.0` bundle question and making the built-in engine the default.
+Tracked in [`MILESTONES.md`](MILESTONES.md) — open questions, backlog and
+the status of the current batch live there.
