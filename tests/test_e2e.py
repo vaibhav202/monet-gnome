@@ -965,7 +965,16 @@ class OptionsE2ETests(_E2EBase):
             applied = Engine().apply(config=config, save=True)
             self.assertTrue(applied.ok, [(r.key, r.status, r.detail) for r in applied.reports])
             self.assertNotEqual(gtk_css.GTK4_CSS.read_text(encoding="utf-8"), user_gtk4)
-            self.assertEqual(fake.filesystems, ["home", "xdg-config/gtk-3.0", "xdg-config/gtk-4.0"])
+            self.assertEqual(
+                fake.filesystems,
+                [
+                    "home",
+                    "xdg-config/gtk-3.0",
+                    "xdg-config/gtk-4.0",
+                    "xdg-config/kdeglobals",
+                    "xdg-data/color-schemes",
+                ],
+            )
             self.assertEqual(fake.env.get("QT_QPA_PLATFORMTHEME"), "gtk3")
 
             reset = Engine().reset()
