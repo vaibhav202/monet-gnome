@@ -18,12 +18,13 @@
 </p>
 
 <p align="center">
-  <img src="images/control-center.png" width="640" alt="Monet control center">
+  <img src="screenshots/Monet%20app/light.png" width="320" alt="Monet control center in light mode">
+  <img src="screenshots/Monet%20app/dark.png" width="320" alt="Monet control center in dark mode">
 </p>
 
 Monet builds a Material You palette from your wallpaper and colors **GTK4/libadwaita, GTK3,
-Qt, Flatpak apps, Ptyxis, Zed, VS Code, Firefox, the GNOME Shell and optionally
-the GDM login screen** to match — with a clean libadwaita control center, a
+Qt, Flatpak apps, Ptyxis, Zed, VS Code, Firefox, GNOME Text Editor, the GNOME Shell and
+optionally the GDM login screen** to match — with a clean libadwaita control center, a
 background engine that re-themes automatically, and a one-step reset back to
 your original look.
 
@@ -52,19 +53,29 @@ your original look.
   with a live light/dark preview (click any swatch to copy its hex).
 - 🖥️ **Whole desktop, one click** — GTK4/libadwaita, GTK3, Qt, Flatpak apps,
   GNOME Shell (panel, overview, lock screen) and even the GDM login screen.
-- 🧩 **Your favorite apps** — Ptyxis terminal, Zed, VS Code and Firefox (via
-  Pywalfox when installed) get matching themes from the same palette, in each
-  app's native format.
+- 🧩 **Your favorite apps** — Ptyxis terminal, Zed, VS Code, GNOME Text Editor
+  and Firefox (via Pywalfox when installed) get matching themes from the same
+  palette, in each app's native format.
 - 🔄 **Always in sync** — an optional background service re-themes automatically
   when you change wallpaper or switch light/dark.
 - ↩️ **Fully reversible** — reset removes only Monet's changes and restores your
   original look. Your own CSS and settings are preserved throughout, and
   edits save as you go.
-- 🗂️ **Accent-colored folders** — the default GNOME folder icons tinted
-  with your palette's accent instead of blue; every other icon keeps
-  following your chosen icon theme.
+- 🗂️ **Accent-colored folders + modern action icons** — default Adwaita
+  folders are tinted with your palette's accent instead of blue, and legacy
+  GTK/Qt action names get modern symbolic artwork instead of GNOME Classic
+  bitmaps. Third-party icon themes stay untouched.
 - 🪶 **Works out of the box** — the built-in color engine needs no
   downloads (matugen is optional via `./install.sh --with-matugen`).
+
+---
+
+## 📸 Screenshots
+
+| Light | Dark |
+| --- | --- |
+| <img src="screenshots/Shell/desktop-light.png" alt="GNOME desktop with Monet in light mode"> | <img src="screenshots/Shell/desktop-dark.png" alt="GNOME desktop with Monet in dark mode"> |
+| <img src="screenshots/Shell/overview-light.png" alt="GNOME overview with Monet in light mode"> | <img src="screenshots/Shell/overview-dark.png" alt="GNOME overview with Monet in dark mode"> |
 
 ---
 
@@ -89,15 +100,16 @@ your original look.
 - Optional: Flatpak, and a working `systemctl --user` session for the daemon
   and live Qt environment updates.
 - Optional app theming: Ptyxis, Zed, VS Code (including Insiders/Code - OSS/
-  VSCodium, and Flatpak or Snap installs) and Firefox (native, Flatpak or
-  Snap). Each backend is detected automatically and reported as unavailable
+  VSCodium, and Flatpak or Snap installs), Firefox (native, Flatpak or Snap)
+  and GNOME Text Editor. Each backend is detected automatically and reported as unavailable
   when the app is not installed; Firefox profiles are found once Firefox has
   created one.
 - Optional **GDM login-screen theming**: GDM (`gdm3`), its dconf setup
   (`/usr/share/gdm/dconf`), `pkexec`/polkit for the one-time administrator
   authorization, and systemd for automatic later updates. Without GDM the
   switch is shown disabled and everything else works normally.
-- `curl` or `wget`, `tar` and `sha256sum` for `install.sh` to fetch matugen.
+- `curl` or `wget`, `tar` and `sha256sum` only when installing the optional
+  matugen engine with `--with-matugen`.
 
 Debian / Ubuntu package hints:
 
@@ -213,7 +225,10 @@ The window has a top tab bar with four pages:
      shows a check mark). For matugen, this is its `--source-color-index`.
    - **Color engine**: Built-in (default) or matugen.
    - **Extra contrast**: raise or lower palette contrast (−1 to 1); works with both engines.
-2. **Apps** — switches for Qt, Flatpak, Ptyxis, Zed, VS Code and Firefox.
+   - **Accent-colored folders**: tint default Adwaita folders and modernize
+     legacy GTK/Qt action icons.
+2. **Apps** — switches for Qt, Flatpak, Ptyxis, Zed, VS Code, Firefox and
+   Text Editor.
 3. **System** — switches for GTK4/libadwaita, GTK3 and modern GTK3 tweaks,
    GNOME Shell, GDM login screen, GNOME accent sync and automatic
    re-theming. Unavailable backends are shown disabled with the reason and
@@ -331,6 +346,27 @@ it per-user on apply. When applying, the Adwaita family (`Adwaita`,
 you picked keeps its own light/dark pairing. The original theme is
 recorded and restored on reset or when the GTK3 switch is turned off.
 
+### Default icons (accent folders and legacy actions)
+
+On the default Adwaita icon theme, Monet installs a small per-user icon theme
+called `MonetAccentFolders` that inherits your original Adwaita variant:
+
+- Folder glyphs (`folder`, `folder-open`, special-place folders such as
+  Desktop/Home/Documents and the raster `folder-bookmarks`) are tinted with
+  the palette's accent.
+- Modern fallback icons are generated for legacy action names that current
+  Adwaita only ships as symbolic artwork. GTK3's built-in stock icons and
+  Qt/KDE dialog actions (such as `gtk-ok`, `dialog-cancel`, `document-open`)
+  would otherwise fall back to embedded GNOME Classic bitmaps; Monet renders
+  Adwaita's symbolic artwork into concrete SVGs in the palette foreground and
+  background, preserving semantic colors.
+
+Everything is generated at apply time from the Adwaita files installed on your
+system (nothing is redistributed). Third-party icon themes (Papirus, Yaru,
+etc.) are left untouched; selecting one removes Monet's theme while keeping
+your selection, and Monet's theme returns when Adwaita is active and you apply
+again. Reset restores your original icon theme and deletes the generated theme.
+
 ### Qt apps
 
 For Qt5/Qt6 apps, Monet sets the standard GTK platform theme:
@@ -338,29 +374,41 @@ For Qt5/Qt6 apps, Monet sets the standard GTK platform theme:
 - writes `QT_QPA_PLATFORMTHEME=gtk3` to
   `~/.config/environment.d/90-monet-gnome.conf` (so login sessions pick it up),
 - updates the running user manager with `systemctl --user set-environment`
-  when available, and
-- if `adwaita-qt` is installed, also sets `QT_STYLE_OVERRIDE=Adwaita` so Qt
-  widgets use the matching Adwaita widget style instead of Fusion.
+  and the session's D-Bus activation environment when available, and
+- if `adwaita-qt` is installed, also sets `QT_STYLE_OVERRIDE=Adwaita` (or
+  `Adwaita-Dark` in dark mode) so Qt widgets use the matching Adwaita widget
+  style instead of Fusion.
 
-Qt apps then follow your GTK colors, fonts and native GTK dialogs. If an app
-was already running before the environment changed, restart it (or log out
-and back in) once. Monet backs up any previous environment file and the
-original values of both variables; reset restores or unsets them exactly.
+Qt apps then follow your GTK colors, fonts and native GTK dialogs. Kirigami
+and other KDE-framework apps that load a named scheme through
+`KColorSchemeManager` would otherwise fall back to Breeze Light/Dark and
+ignore the platform theme, so Monet also renders
+`~/.local/share/color-schemes/Monet.colors` from the same palette (mode-aware
+window, view, button, header, tooltip, selection and complementary color
+groups) and selects it with `[UiSettings] ColorScheme=Monet` in
+`~/.config/kdeglobals`. Only that key is edited, so other KDE settings and
+comments survive. If an app was already running before the environment or
+scheme changed, restart it (or log out and back in) once. Monet backs up any
+previous environment file, `kdeglobals` and `Monet.colors`; reset restores or
+removes them exactly.
 
 ### Flatpak apps (optional, off by default)
 
 When enabled, Monet runs `flatpak override --user` to grant sandboxed apps
-read-only access to `xdg-config/gtk-3.0` and `xdg-config/gtk-4.0` and sets
-`QT_QPA_PLATFORMTHEME=gtk3` in the Flatpak environment. It snapshots your
-existing Flatpak user overrides first and only reverses what it added on
-reset or when the switch is turned off.
+read-only access to `xdg-config/gtk-3.0`, `xdg-config/gtk-4.0`,
+`xdg-config/kdeglobals` and `xdg-data/color-schemes`, and sets
+`QT_QPA_PLATFORMTHEME=gtk3` in the Flatpak environment. That exposes the
+shared GTK CSS plus the selected KDE color scheme and config, so Kirigami
+Flatpaks such as EasyEffects follow Monet's palette instead of falling back to
+Breeze. It snapshots your existing Flatpak user overrides first and only
+reverses what it added on reset or when the switch is turned off.
 
 Flatpak apps read the shared GTK CSS when their process starts, so a running
 Flatpak app keeps its previous palette until it is fully restarted (closing
 its last window is not always enough for tray/background apps). Monet lists
 running Flatpak apps in its apply warnings so you know which ones to restart.
 
-### App theming: Ptyxis, Zed, VS Code and Firefox
+### App theming: Ptyxis, Zed, VS Code, Firefox and Text Editor
 
 All app backends consume the same canonical light/dark `ThemeDocument` that
 drives Monet's GTK, Qt and Shell themes. It contains normalized Material roles
@@ -388,7 +436,7 @@ restores the generated theme file.
 
 **VS Code** — Monet writes a theme-only user extension under the detected
 extensions directory (for example
-`~/.vscode/extensions/monet-gnome.monet-theme-1.0.0/`) containing
+`~/.vscode/extensions/vaibhav202.monet-theme-1.0.0/`) containing
 `package.json`, `themes/monet-dark.json` and `themes/monet-light.json`. Each
 theme maps Material UI roles, ANSI terminal colors and TextMate syntax tokens
 to VS Code's native color theme format. In `settings.json`, Monet selects
@@ -424,6 +472,12 @@ or restores prior backups, and restores the previous profile state. If no
 profile exists, apply warns you to launch Firefox once first. Firefox's internal
 chrome/new-tab CSS variable names are best-effort and can change between
 releases; restart Firefox after applying.
+
+**Text Editor** — Monet generates light and dark GtkSourceView 5 style schemes
+(`monet-light.xml`, `monet-dark.xml`) in
+`~/.local/share/gtksourceview-5/styles/` and selects the active mode's scheme
+through `org.gnome.TextEditor style-scheme`. Reset removes Monet's scheme files
+and restores your previous scheme.
 
 ### GNOME Shell
 
@@ -534,16 +588,16 @@ resolves its first existing `<filename>` image.
 
 | Engine | When it runs | Notes |
 | --- | --- | --- |
-| `auto` (default) | matugen if installed, otherwise built-in | Falls back with a visible warning if matugen fails |
-| `matugen` | always matugen | Errors clearly if matugen is missing or fails |
-| `builtin` | always the built-in OKLCH generator | Zero external dependencies |
+| `builtin` (default) | always the built-in OKLCH generator | Zero external dependencies; all ten schemes and extra contrast |
+| `matugen` (optional) | always matugen | Installed only with `./install.sh --with-matugen`; errors clearly if missing or fails |
 
 Both engines produce light and dark schemes covering the Material roles
 (primary/secondary/tertiary families, containers, surfaces and surface
 containers, outline, error, inverse and fixed roles) plus semantic success and
-warning colors.
+warning colors, and both honor the **Extra contrast** setting. Configs saved by
+older releases with the removed `auto` engine migrate to `builtin`.
 
-- **matugen v4.2.0** is the preferred engine and implements all ten schemes,
+- **matugen v4.2.0** is the optional engine and implements all ten schemes,
   the full Material scheme family, `--source-color-index` extraction and
   `--contrast` tuning. Monet looks for it in `$MONET_MATUGEN`,
   `~/.local/share/monet-gnome/bin/matugen`, `~/.local/bin/matugen`,
@@ -552,7 +606,7 @@ warning colors.
   `~/.local/state/monet-gnome/matugen.toml` and its own cache directory.
 - **Built-in OKLCH engine** generates all ten schemes from OKLab/OKLCH color
   math and extracts wallpaper colors with GdkPixbuf + k-means clustering. It
-  is used automatically when matugen is absent (or with `--no-matugen`).
+  is always available and is the default engine.
 
 ### Schemes
 
@@ -582,14 +636,14 @@ Preferences live in `~/.config/monet-gnome/config.json`:
 | `engine` | `builtin` | `builtin` or `matugen` |
 | `seed` | `auto` | `auto` (wallpaper) or `#rrggbb` |
 | `source_index` | `0` | which extracted wallpaper color to use (0–7) |
-| `contrast` | `0.0` | matugen contrast adjustment (−1.0 to 1.0) |
+| `contrast` | `0.0` | palette contrast adjustment (−1.0 to 1.0); applies to both engines |
 | `wallpaper` | `""` | optional explicit wallpaper path instead of GNOME's |
 | `apply_gtk4` | `true` | write GTK4/libadwaita CSS |
 | `apply_gtk3` | `true` | write GTK3 CSS and pick light/dark theme variant |
 | `modern_gtk3` | `true` | add rounded/modern GTK3 tweaks |
-| `accent_folders` | `true` | tint the default GNOME folder icons with the accent color |
-| `apply_qt` | `true` | set Qt GTK platform theme environment |
-| `apply_flatpak` | `false` | share GTK config and Qt env with Flatpak |
+| `accent_folders` | `true` | tint default Adwaita folders and modernize legacy action icons |
+| `apply_qt` | `true` | set Qt GTK platform theme environment and KDE color scheme |
+| `apply_flatpak` | `false` | share GTK/KDE config and Qt env with Flatpak |
 | `apply_ptyxis` | `true` | write the Monet ANSI palette and select it in Ptyxis profiles |
 | `apply_zed` | `true` | generate the Zed Monet theme family and select it in settings |
 | `apply_vscode` | `true` | generate a VS Code theme extension and select it in settings |
@@ -607,8 +661,8 @@ Monet stores state in `~/.local/state/monet-gnome/`:
   palettes, Zed/VS Code settings records, Firefox profile markers,
   Qt/Flatpak snapshots, the GDM install record, file list and the last apply
   summary.
-- `backup/` — backups of files it modified (such as an existing Qt env file or
-  an existing user theme stylesheet or Shell extension file).
+- `backup/` — backups of files it modified (such as an existing Qt env file,
+  `kdeglobals`, user theme stylesheet or Shell extension file).
 - `matugen.toml` and `matugen-xdg/` — isolated matugen configuration.
 - `monet-gnome.log` — background daemon log.
 
@@ -633,8 +687,9 @@ theme files, removes Firefox marked blocks/generated CSS, restores the
 previous wal `colors.json` when the Pywalfox backend was used, and deletes files
 Monet created, restores the original GNOME accent color, `gtk-theme`,
 `color-scheme`, the User Themes name and Shell extension lists, restores the
-Qt environment file and unsets/reverts the environment variables, reverts
-Flatpak overrides, and clears its stored originals. Your saved preferences in
+Qt environment file, removes or restores the KDE color scheme and
+`kdeglobals`, unsets/reverts the environment variables, reverts Flatpak
+overrides, and clears its stored originals. Your saved preferences in
 `config.json` are kept.
 
 Uninstall:
@@ -679,7 +734,7 @@ GSettings backend, and seeded app configuration fixtures, and mock
 systemd/Flatpak/GDM side effects so they never touch your real desktop.
 `tests/test_e2e.py` runs every scheme in light and dark mode through the real
 engine and asserts the GTK4, GTK3, Shell, Qt, accent, Flatpak, Ptyxis, Zed,
-VS Code and Firefox outputs, every boolean option, the daemon flow and the
+VS Code, Firefox, Text Editor and GDM outputs, every boolean option, the daemon flow and the
 CLI, including reset restoration. Dedicated modules cover the canonical
 `ThemeDocument`, JSONC editing, and each app adapter (`test_ptyxis.py`,
 `test_zed.py`, `test_vscode.py`, `test_firefox.py`), including JSONC/CSS/user.js
@@ -702,10 +757,15 @@ python3 -m py_compile monet_gnome/*.py
 
 - **Native app, not a Mutter patch.** Mutter is only a compositor; it cannot
   recolor GTK/Qt apps. Monet themes through user CSS, GNOME settings, a
-  generated user theme and Qt platform theme environment variables, which works
-  across stock GNOME without patching the compositor. The only Shell-side code
-  is a small per-user extension that loads Monet's stylesheet on the desktop
-  and lock screen; optional *User Themes* is supported as a reload bridge.
+  generated user theme, Qt platform theme environment variables and a generated
+  KDE color scheme, which works across stock GNOME without patching the
+  compositor. The only Shell-side code is a small per-user extension that
+  loads Monet's stylesheet on the desktop and lock screen; optional *User
+  Themes* is supported as a reload bridge.
+- **Icons** are only modified on the default Adwaita family: Monet tints
+  folders and supplies modern symbolic fallbacks for legacy GTK/Qt action
+  names. Third-party icon themes are never modified; the generated theme is
+  rebuilt per palette/mode and removed on reset.
 - **GNOME Shell** theming uses Monet's own per-user extension: Monet generates
   the stylesheet from your installed Shell theme and the extension sets it as
   the Shell theme in both `user` and `unlock-dialog` session modes. If the
@@ -720,10 +780,16 @@ python3 -m py_compile monet_gnome/*.py
   refreshed automatically (or after their last open window closes). A window
   that is already open keeps its old colors until it is closed and reopened.
   Flatpak apps must be fully restarted
-  to load new shared CSS. Qt apps read the platform theme environment when
-  they start, and the systemd user environment update covers apps launched by
-  the session manager.
-- **Ptyxis, Zed, VS Code and Firefox** are themed through their native
+  to load new shared CSS and the KDE color scheme. Qt apps read the platform
+  theme environment and KDE scheme when they start, and the systemd user
+  environment update covers apps launched by the session manager.
+- Some apps need a restart — or occasionally a logout — to pick up changes.
+  Apps started indirectly (D-Bus-activated services, portal backends,
+  background helpers) can keep running with the theme they started with
+  until they exit, and a few read settings only at login. If an app looks
+  unthemed after applying, restart just that app first; log out and back in
+  only if it still looks wrong.
+- **Ptyxis, Zed, VS Code, Firefox and Text Editor** are themed through their native
   per-user configuration formats rather than by patching the applications.
   Apps pick up changes on next launch (or live for Zed/VS Code once their theme
   files are reloaded); if an app is open during an apply, restart it to be
