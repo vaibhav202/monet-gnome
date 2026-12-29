@@ -1030,8 +1030,7 @@ class ShellBackend(Backend):
             # switch, so only pay that cost while Monet's own extension is
             # not loaded yet (it watches the CSS file and reloads by itself);
             # before the first login, User Themes is the only live bridge.
-            enabled = gsettings.get_strv(SHELL_SCHEMA, "enabled-extensions", [])
-            if shell_extension.EXTENSION_UUID in enabled:
+            if shell_extension.is_running():
                 return True
             gsettings.set_string(USER_THEME_SCHEMA, "name", "", schema_dir=schema_dir)
         return gsettings.set_string(
