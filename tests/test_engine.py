@@ -8,12 +8,11 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from tests.common import WALLPAPER, reset_environment, patch_user_systemd  # noqa: F401
-from monet_gnome import backends, colors, firefox, gsettings, gtk_css, paths, shell_theme, vscode
+from tests.common import WALLPAPER, WALLPAPER_ALT, reset_environment, patch_user_systemd  # noqa: F401
+from monet_gnome import backends, colors, extract, firefox, gsettings, gtk_css, paths, shell_theme, vscode
 from monet_gnome.config import Config, load_config
-from monet_gnome.engine import Engine, resolve_mode, uri_to_path
-from monet_gnome.matugen import MatugenError
-from monet_gnome.palette import PaletteError, build_builtin_palette
+from monet_gnome.engine import Engine, clear_source_color_cache, resolve_mode, uri_to_path
+from monet_gnome.palette import build_builtin_palette
 from monet_gnome.state import State
 
 QT_SCHEMA = "org.gnome.desktop.interface"
@@ -39,7 +38,6 @@ class EngineFlowTests(unittest.TestCase):
 
     def test_apply_builtin_writes_everything_and_preserves_originals(self) -> None:
         config = Config(
-            engine="builtin",
             scheme="expressive",
             mode="dark",
             apply_flatpak=False,
@@ -126,7 +124,6 @@ class EngineFlowTests(unittest.TestCase):
         # Config was saved, while the watched "last_*" fields stay empty on disk.
         saved = json.loads(paths.CONFIG_FILE.read_text(encoding="utf-8"))
         self.assertEqual(saved["scheme"], "expressive")
-        self.assertEqual(saved["engine"], "builtin")
         self.assertEqual(saved["last_seed"], "")
         self.assertEqual(saved["last_mode"], "")
 
@@ -147,7 +144,7 @@ class EngineFlowTests(unittest.TestCase):
         self.qt_patch.stop()
         with mock.patch.object(backends, "qt_plugin_info", return_value=_qt_info(adwaita=True)):
             result = Engine().apply(
-                config=Config(engine="builtin", seed="#3584e4", apply_gtk4=False, apply_gtk3=False, sync_accent=False),
+                config=Config(seed="#3584e4", apply_gtk4=False, apply_gtk3=False, sync_accent=False),
                 save=True,
             )
         self.assertTrue(result.ok, [(r.key, r.status, r.detail) for r in result.reports])
@@ -158,7 +155,6 @@ class EngineFlowTests(unittest.TestCase):
 
     def test_auto_mode_never_rewrites_color_scheme(self) -> None:
         base = dict(
-            engine="builtin",
             seed="#3584e4",
             apply_gtk3=False,
             apply_qt=False,
@@ -194,7 +190,7 @@ class EngineFlowTests(unittest.TestCase):
         self.assertEqual(gsettings.get_string(QT_SCHEMA, "color-scheme"), "default")
 
     def test_disabling_backends_removes_their_changes(self) -> None:
-        config = Config(engine="builtin", seed="#ff5500", mode="dark", apply_flatpak=False)
+        config = Config(seed="#ff5500", mode="dark", apply_flatpak=False)
         first = Engine().apply(config=config, save=True)
         self.assertTrue(first.ok, [(r.key, r.status, r.detail) for r in first.reports])
         self.assertEqual(gsettings.get_string(QT_SCHEMA, "accent-color"), "orange")
@@ -297,7 +293,7 @@ class EngineFlowTests(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(content, encoding="utf-8")
 
-        config = Config(engine="builtin", scheme="rainbow", mode="dark", seed="#e62d42",
+        config = Config(scheme="rainbow", mode="dark", seed="#e62d42",
                         apply_flatpak=False, modern_gtk3=False)
         result = Engine().apply(config=config, save=True)
         self.assertTrue(result.ok, [(r.key, r.status, r.detail) for r in result.reports])
@@ -350,7 +346,7 @@ class EngineFlowTests(unittest.TestCase):
         # The daemon re-applies whenever it notices reset's dconf restores
         # (icon theme, fonts) or the config rewrite, which silently undid a
         # reset.  Reset must switch automatic re-theming off first.
-        config = Config(engine="builtin", scheme="rainbow", mode="dark", seed="#e62d42")
+        config = Config(scheme="rainbow", mode="dark", seed="#e62d42")
         self.assertTrue(config.auto_apply)
         result = Engine().apply(config=config, save=True)
         self.assertTrue(result.ok, [(r.key, r.status, r.detail) for r in result.reports])
@@ -364,7 +360,7 @@ class EngineFlowTests(unittest.TestCase):
         self.assertFalse(load_config().auto_apply)
 
     def test_dry_run_changes_nothing(self) -> None:
-        config = Config(engine="builtin", seed="#ff5500", mode="dark", apply_flatpak=False)
+        config = Config(seed="#ff5500", mode="dark", apply_flatpak=False)
         result = Engine().apply(config=config, dry_run=True)
         self.assertTrue(result.ok, [(r.key, r.status, r.detail) for r in result.reports])
         for path in gtk_css.gtk4_targets() + gtk_css.gtk3_targets():
@@ -389,7 +385,7 @@ class EngineFlowTests(unittest.TestCase):
         self.assertIn("dry run", {r.detail for r in result.reports if r.key == "gtk4"}.pop())
 
     def test_apply_auto_palette_from_wallpaper(self) -> None:
-        config = Config(engine="builtin", mode="light", apply_gtk3=False, apply_qt=False,
+        config = Config(mode="light", apply_gtk3=False, apply_qt=False,
                         apply_flatpak=False, sync_accent=False)
         result = Engine().apply(config=config, save=True)
         self.assertTrue(result.ok, [(r.key, r.status, r.detail) for r in result.reports])
@@ -412,35 +408,35 @@ class PaletteSelectionTests(unittest.TestCase):
     def test_smart_scheme_resolves_from_seed_chroma(self) -> None:
         engine = Engine()
         vibrant = engine.build_palette(
-            Config(engine="builtin", seed="#e53935", scheme="smart"), "dark"
+            Config(seed="#e53935", scheme="smart"), "dark"
         )
         self.assertEqual(vibrant.scheme, "vibrant")
         self.assertEqual(vibrant.scheme_label, "Vibrant")
 
         tonal = engine.build_palette(
-            Config(engine="builtin", seed="#4a6fa5", scheme="smart"), "dark"
+            Config(seed="#4a6fa5", scheme="smart"), "dark"
         )
         self.assertEqual(tonal.scheme, "tonal-spot")
 
         muted = engine.build_palette(
-            Config(engine="builtin", seed="#546e7a", scheme="smart"), "dark"
+            Config(seed="#546e7a", scheme="smart"), "dark"
         )
         self.assertEqual(muted.scheme, "content")
 
         gray = engine.build_palette(
-            Config(engine="builtin", seed="#808080", scheme="smart"), "dark"
+            Config(seed="#808080", scheme="smart"), "dark"
         )
         self.assertEqual(gray.scheme, "neutral")
 
     def test_custom_seed_and_source_index(self) -> None:
-        config = Config(engine="builtin", seed="#ff5500", mode="dark", source_index=2)
+        config = Config(seed="#ff5500", mode="dark", source_index=2)
         engine = Engine()
         palette = engine.build_palette(config, "dark")
         self.assertEqual(palette.seed, "#ff5500")
         self.assertEqual(palette.source_colors, ["#ff5500"])
         self.assertEqual(palette.source_index, 0)
 
-        auto = Config(engine="builtin", mode="dark", source_index=1)
+        auto = Config(mode="dark", source_index=1)
         engine._wallpaper_for = lambda cfg, mode: WALLPAPER  # type: ignore[method-assign]
         palette = engine.build_palette(auto, "dark")
         self.assertEqual(palette.source_index, 1)
@@ -450,50 +446,53 @@ class PaletteSelectionTests(unittest.TestCase):
         clamped = engine.build_palette(auto, "dark")
         self.assertEqual(clamped.source_index, len(clamped.source_colors) - 1)
 
-    def test_missing_matugen_errors_only_when_selected(self) -> None:
-        class Missing:
-            available = False
-            version = None
-            binary = None
+    def test_legacy_engine_setting_is_ignored_and_builtin_used(self) -> None:
+        paths.ensure_directories()
+        paths.CONFIG_FILE.write_text(
+            json.dumps({"engine": "matugen", "seed": "#ff5500", "mode": "light"}),
+            encoding="utf-8",
+        )
+        config = load_config()
+        self.assertFalse(hasattr(config, "engine"))
+        self.assertEqual(config.seed, "#ff5500")
+        warnings: list[str] = []
+        palette = Engine().build_palette(config, "light", warnings=warnings)
+        self.assertEqual(palette.engine, "builtin")
+        self.assertEqual(warnings, [])
 
-        with mock.patch("monet_gnome.engine._get_matugen", return_value=Missing()):
-            config = Config(engine="matugen", seed="#ff5500", mode="light")
-            with self.assertRaises(PaletteError):
-                Engine().build_palette(config, "light")
+    def test_wallpaper_extraction_is_cached_across_modes(self) -> None:
+        engine = Engine()
+        engine._wallpaper_for = lambda cfg, mode: WALLPAPER  # type: ignore[method-assign]
+        config = Config(seed="auto", mode="auto")
+        with mock.patch.object(
+            extract, "extract_clusters", wraps=extract.extract_clusters
+        ) as mocked:
+            light = engine.build_palette(config, "light")
+            dark = engine.build_palette(config, "dark")
+            colors_again = engine.source_colors(config, "dark")
+            self.assertEqual(mocked.call_count, 1)
+        self.assertEqual(light.seed, dark.seed)
+        self.assertEqual(light.source_colors, dark.source_colors)
+        self.assertEqual(colors_again, light.source_colors)
+        self.assertNotEqual(light.light["surface"], dark.dark["surface"])
 
-            config.engine = "builtin"
-            warnings: list[str] = []
-            palette = Engine().build_palette(config, "light", warnings=warnings)
-            self.assertEqual(palette.engine, "builtin")
-            self.assertEqual(warnings, [])
+        # A different wallpaper file has its own cache entry.
+        engine._wallpaper_for = lambda cfg, mode: WALLPAPER_ALT  # type: ignore[method-assign]
+        with mock.patch.object(
+            extract, "extract_clusters", wraps=extract.extract_clusters
+        ) as mocked:
+            alt = engine.build_palette(config, "light")
+            self.assertEqual(mocked.call_count, 1)
+        self.assertNotEqual(alt.source_colors, light.source_colors)
 
-    def test_legacy_auto_engine_migrates_to_builtin(self) -> None:
-        self.assertEqual(Config(engine="auto").validate().engine, "builtin")
-        self.assertEqual(Config().engine, "builtin")
-
-    def test_failing_matugen_falls_back_or_errors(self) -> None:
-        class Failing:
-            available = True
-            version = "test"
-            binary = Path("/nonexistent/matugen")
-
-            def source_colors(self, _wallpaper):
-                raise MatugenError("source extraction exploded")
-
-            def generate(self, **_kwargs):
-                raise MatugenError("generation exploded")
-
-        with mock.patch("monet_gnome.engine._get_matugen", return_value=Failing()):
-            config = Config(engine="matugen", mode="dark")
-            with self.assertRaises(PaletteError):
-                Engine().build_palette(config, "dark")
-
-            # The built-in engine never touches matugen.
-            config.engine = "builtin"
-            warnings: list[str] = []
-            palette = Engine().build_palette(config, "dark", warnings=warnings)
-            self.assertEqual(palette.engine, "builtin")
-            self.assertEqual(warnings, [])
+        # Clearing the cache forces a fresh extraction.
+        clear_source_color_cache()
+        engine._wallpaper_for = lambda cfg, mode: WALLPAPER  # type: ignore[method-assign]
+        with mock.patch.object(
+            extract, "extract_clusters", wraps=extract.extract_clusters
+        ) as mocked:
+            engine.build_palette(config, "light")
+            self.assertEqual(mocked.call_count, 1)
 
     def test_wallpaper_setting_resolution(self) -> None:
         self.assertEqual(uri_to_path("file:///tmp/a%20b.png"), Path("/tmp/a b.png"))
