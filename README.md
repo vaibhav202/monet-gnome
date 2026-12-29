@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/GNOME-45--50-4a86cf?logo=gnome&logoColor=white" alt="GNOME 45–50">
+  <img src="https://img.shields.io/badge/GNOME-45--51-4a86cf?logo=gnome&logoColor=white" alt="GNOME 45–51">
   <img src="https://img.shields.io/badge/License-MIT-green" alt="MIT License">
   <img src="https://img.shields.io/badge/Python-3.10%2B-blue?logo=python&logoColor=white" alt="Python 3.10+">
   <img src="https://img.shields.io/badge/AI_assisted-project-8a2be2" alt="AI-assisted project">
