@@ -102,6 +102,10 @@ def _write_wallpaper(
     pixbuf.savev(str(path), "png", [], [])
 
 
+# Public alias: individual tests compose their own band layouts.
+write_wallpaper = _write_wallpaper
+
+
 def _build_assets() -> None:
     _write_wallpaper(WALLPAPER, [(64, 158, 47), (47, 111, 208), (224, 122, 42)])
     _write_wallpaper(WALLPAPER_ALT, [(186, 40, 120), (40, 186, 180), (220, 190, 40)])
