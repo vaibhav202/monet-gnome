@@ -15,7 +15,7 @@ usage() {
 Usage: ./uninstall.sh [options]
 
 Stops the Monet background service and removes the installed app, launcher,
-icon, desktop entry, AppStream metadata, systemd unit and bundled matugen.
+icon, desktop entry, AppStream metadata and systemd unit.
 
 Options:
   --reset         Reset the desktop look (remove Monet CSS, the generated
