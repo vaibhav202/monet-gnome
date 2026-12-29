@@ -1023,7 +1023,16 @@ class ShellBackend(Backend):
         current = gsettings.get_string(USER_THEME_SCHEMA, "name", "", schema_dir)
         state.remember_original(SHELL_THEME_NAME_KEY, current)
         if current == shell_theme.SHELL_THEME_NAME:
-            # The User Themes extension only reloads on a `name` change.
+            # The User Themes extension only reloads on a `name` change, and
+            # blanking forces GNOME Shell to drop and rebuild its whole
+            # stylesheet — which briefly closes app folders and can hang the
+            # session.  Monet re-applies right after every system light/dark
+            # switch, so only pay that cost while Monet's own extension is
+            # not loaded yet (it watches the CSS file and reloads by itself);
+            # before the first login, User Themes is the only live bridge.
+            enabled = gsettings.get_strv(SHELL_SCHEMA, "enabled-extensions", [])
+            if shell_extension.EXTENSION_UUID in enabled:
+                return True
             gsettings.set_string(USER_THEME_SCHEMA, "name", "", schema_dir=schema_dir)
         return gsettings.set_string(
             USER_THEME_SCHEMA,
