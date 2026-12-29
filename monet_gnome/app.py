@@ -1099,10 +1099,20 @@ class MonetWindow(Adw.ApplicationWindow):
         except Exception as error:  # noqa: BLE001
             self._toast(f"Reset failed: {error}", timeout=5)
             return
+        # Reset turns automatic re-theming off (so the daemon cannot undo the
+        # reset); reflect that in the switches without re-saving config.
+        self._updating = True
+        try:
+            self.config = load_config()
+            self._hydrate()
+        finally:
+            self._updating = False
         self._refresh_status_rows()
         problems = [report for report in result.reports if report.status == "error"]
         if problems:
             self._toast(f"Reset finished with problems: {problems[0].title}", timeout=5)
+        elif not self.config.auto_apply:
+            self._toast("Original look restored · automatic updates are off", timeout=5)
         else:
             self._toast("Original look restored")
 
