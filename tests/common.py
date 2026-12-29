@@ -188,8 +188,8 @@ def reset_environment() -> None:
         "Locked=1\n",
         encoding="utf-8",
     )
-    engine._SOURCE_COLOR_CACHE.clear()
     # Clear cached GSettings wrappers and stylesheet caches.
+    engine.clear_source_color_cache()
     gsettings.clear_cache()
     shell_theme.clear_cache()
 
