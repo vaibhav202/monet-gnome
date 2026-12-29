@@ -287,7 +287,9 @@ class ShellBackendTests(unittest.TestCase):
             calls.append((schema_name, key, value))
             return original_set_string(schema_name, key, value, *args, **kwargs)
 
-        with mock.patch.object(gsettings, "set_string", side_effect=spy):
+        with mock.patch.object(
+            gsettings, "set_string", side_effect=spy
+        ), mock.patch.object(shell_extension, "is_running", return_value=True):
             report = self.backend.apply(self._context())
         self.assertEqual(report.status, "applied")
         name_calls = [value for schema, key, value in calls if schema == backends.USER_THEME_SCHEMA and key == "name"]
@@ -302,28 +304,31 @@ class ShellBackendTests(unittest.TestCase):
         self.assertEqual(_user_theme_name(), shell_theme.SHELL_THEME_NAME)
 
     def test_apply_without_loaded_extension_still_toggles_through_empty(self) -> None:
-        # If Monet's extension could not be enabled, User Themes remains the
-        # only live bridge, so the blank/re-set fallback must stay.
+        # A new extension is listed in enabled-extensions right away, but the
+        # Shell only loads it after the next login.  Until then User Themes is
+        # the only live bridge, so the blank/re-set fallback must stay.
         _set_user_theme_name(shell_theme.SHELL_THEME_NAME)
         original_set_string = gsettings.set_string
-        original_set_strv = gsettings.set_strv
         calls: list[tuple[str, str, str | None]] = []
 
-        def spy_string(schema_name, key, value, *args, **kwargs):
+        def spy(schema_name, key, value, *args, **kwargs):
             calls.append((schema_name, key, value))
             return original_set_string(schema_name, key, value, *args, **kwargs)
 
-        def failing_strv(schema_name, key, value, **kwargs):
-            if key == "enabled-extensions":
-                return False
-            return original_set_strv(schema_name, key, value, **kwargs)
-
         with mock.patch.object(
-            gsettings, "set_string", side_effect=spy_string
-        ), mock.patch.object(gsettings, "set_strv", side_effect=failing_strv):
+            gsettings, "set_string", side_effect=spy
+        ), mock.patch.object(shell_extension, "is_running", return_value=False):
             report = self.backend.apply(self._context())
         self.assertEqual(report.status, "applied")
-        name_calls = [value for schema, key, value in calls if schema == backends.USER_THEME_SCHEMA and key == "name"]
+        self.assertIn(
+            shell_extension.EXTENSION_UUID,
+            gsettings.get_strv(backends.SHELL_SCHEMA, "enabled-extensions", []),
+        )
+        name_calls = [
+            value
+            for schema, key, value in calls
+            if schema == backends.USER_THEME_SCHEMA and key == "name"
+        ]
         self.assertEqual(name_calls, ["", shell_theme.SHELL_THEME_NAME])
 
     def test_disable_in_settings_removes_theme_and_restores_settings(self) -> None:
