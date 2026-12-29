@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import os
+import threading
 import urllib.parse
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -13,12 +14,45 @@ from . import extract, gsettings, paths
 from .paths import VERSION
 from .backends import BACKENDS, ApplyContext, BackendReport
 from .config import Config, load_config, save_config
-from .matugen import MatugenEngine, MatugenError
 from .palette import Palette, PaletteError, build_builtin_palette, resolve_smart_scheme, source_colors_from_clusters
 from .state import State
 
 INTERFACE_SCHEMA = "org.gnome.desktop.interface"
 BACKGROUND_SCHEMA = "org.gnome.desktop.background"
+
+# Wallpaper extraction (decode + k-means) is the expensive part of palette
+# generation. Cache the extracted source colors per file identity so switching
+# light/dark mode, scheme or seed on the same wallpaper is cheap for both the
+# app preview and the daemon.
+_SOURCE_COLOR_CACHE: dict[tuple[str, int, int], list[str]] = {}
+_SOURCE_COLOR_LOCK = threading.Lock()
+_SOURCE_COLOR_CACHE_LIMIT = 16
+
+
+def clear_source_color_cache() -> None:
+    with _SOURCE_COLOR_LOCK:
+        _SOURCE_COLOR_CACHE.clear()
+
+
+def _cached_source_colors(wallpaper: Path) -> list[str]:
+    try:
+        resolved = wallpaper.resolve()
+        stat = resolved.stat()
+        key = (str(resolved), stat.st_mtime_ns, stat.st_size)
+    except OSError:
+        resolved = wallpaper
+        key = (str(wallpaper), 0, 0)
+    with _SOURCE_COLOR_LOCK:
+        cached = _SOURCE_COLOR_CACHE.get(key)
+    if cached is not None:
+        return list(cached)
+    clusters = extract.extract_clusters(str(resolved))
+    colors = source_colors_from_clusters(clusters, 5)
+    with _SOURCE_COLOR_LOCK:
+        if len(_SOURCE_COLOR_CACHE) >= _SOURCE_COLOR_CACHE_LIMIT:
+            _SOURCE_COLOR_CACHE.pop(next(iter(_SOURCE_COLOR_CACHE)))
+        _SOURCE_COLOR_CACHE[key] = list(colors)
+    return colors
 
 
 def detect_system_mode() -> str:
@@ -80,33 +114,6 @@ def gnome_wallpaper(mode: str) -> Path | None:
     return None
 
 
-def _get_matugen() -> MatugenEngine:
-    return MatugenEngine()
-
-
-# Wallpaper analysis is the slow part of palette generation; cache the source
-# color list per (path, mtime, size) so switching source/scheme in the GUI only
-# pays for one matugen pass.
-_SOURCE_COLOR_CACHE: dict[tuple[str, int, int], list[str]] = {}
-
-
-def cached_source_colors(matugen: MatugenEngine, wallpaper: Path) -> list[str]:
-    try:
-        resolved = wallpaper.resolve()
-        stat = resolved.stat()
-        key = (str(resolved), stat.st_mtime_ns, stat.st_size)
-    except OSError:
-        resolved = wallpaper
-        key = (str(wallpaper), 0, 0)
-    if key in _SOURCE_COLOR_CACHE:
-        return list(_SOURCE_COLOR_CACHE[key])
-    colors = matugen.source_colors(resolved)
-    if len(_SOURCE_COLOR_CACHE) >= 16:
-        _SOURCE_COLOR_CACHE.pop(next(iter(_SOURCE_COLOR_CACHE)))
-    _SOURCE_COLOR_CACHE[key] = list(colors)
-    return list(colors)
-
-
 @dataclass
 class ApplyResult:
     mode: str
@@ -144,69 +151,21 @@ class Engine:
         config: Config,
         mode: str,
         *,
-        engine: str | None = None,
         seed: str | None = None,
         scheme: str | None = None,
         source_index: int | None = None,
         wallpaper: Path | None = None,
-        strict_engine: bool = False,
         warnings: list[str] | None = None,
     ) -> Palette:
         """Create a palette without touching any desktop setting."""
         warnings = warnings if warnings is not None else []
         scheme = scheme or config.scheme
-        engine_choice = engine or config.engine
         seed = seed if seed is not None else config.seed
         seed = seed.strip().lower() if seed and seed.strip().lower() != "auto" else "auto"
         if scheme == "smart" and seed != "auto":
             scheme = resolve_smart_scheme(seed)
         index = config.source_index if source_index is None else source_index
         index = max(0, int(index))
-
-        matugen: MatugenEngine | None = None
-        if engine_choice == "matugen":
-            matugen = _get_matugen()
-            if not matugen.available:
-                if engine_choice == "matugen" or strict_engine:
-                    raise PaletteError(
-                        "matugen is not installed (run install.sh or choose the built-in engine)"
-                    )
-                warnings.append("matugen was not found; using the built-in engine")
-                matugen = None
-        if engine_choice == "builtin":
-            matugen = None
-
-        if matugen is not None:
-            try:
-                if seed != "auto":
-                    return matugen.generate(
-                        seed=seed,
-                        scheme=scheme,
-                        mode=mode,
-                        contrast=config.contrast,
-                    )
-                wallpaper_path = wallpaper or self._wallpaper_for(config, mode)
-                if wallpaper_path is None:
-                    raise MatugenError("No wallpaper found; choose a custom seed color instead")
-                try:
-                    source_list = cached_source_colors(matugen, wallpaper_path)
-                except MatugenError:
-                    source_list = []
-                chosen_index = min(index, max(0, len(source_list) - 1)) if source_list else 0
-                if scheme == "smart" and source_list:
-                    scheme = resolve_smart_scheme(source_list[chosen_index])
-                return matugen.generate(
-                    wallpaper=wallpaper_path,
-                    scheme=scheme,
-                    mode=mode,
-                    source_index=chosen_index,
-                    contrast=config.contrast,
-                    source_colors=source_list,
-                )
-            except MatugenError as error:
-                if engine_choice == "matugen" or strict_engine:
-                    raise PaletteError(f"matugen failed: {error}") from error
-                warnings.append(f"matugen failed ({error}); using the built-in engine")
 
         # Built-in OKLCH engine.
         if seed != "auto":
@@ -216,10 +175,9 @@ class Engine:
         if wallpaper_path is None:
             raise PaletteError("No wallpaper found; choose a custom seed color instead")
         try:
-            clusters = extract.extract_clusters(str(wallpaper_path))
+            source_list = _cached_source_colors(wallpaper_path)
         except extract.ExtractionError as error:
             raise PaletteError(str(error)) from error
-        source_list = source_colors_from_clusters(clusters, 5)
         chosen_index = min(index, max(0, len(source_list) - 1)) if source_list else 0
         seed_hex = source_list[chosen_index] if source_list else "#6750a4"
         if scheme == "smart":
@@ -229,23 +187,13 @@ class Engine:
         )
 
     def source_colors(self, config: Config, mode: str | None = None) -> list[str]:
-        """List candidate wallpaper colors using whichever engine is available."""
+        """List candidate wallpaper colors."""
         mode = mode or resolve_mode(config)
-        engine_choice = config.engine
-        if engine_choice == "matugen":
-            matugen = _get_matugen()
-            if matugen.available:
-                wallpaper = self._wallpaper_for(config, mode)
-                if wallpaper is not None:
-                    try:
-                        return cached_source_colors(matugen, wallpaper)
-                    except MatugenError:
-                        pass
         wallpaper = self._wallpaper_for(config, mode)
         if wallpaper is None:
             return []
         try:
-            return source_colors_from_clusters(extract.extract_clusters(str(wallpaper)), 5)
+            return _cached_source_colors(wallpaper)
         except extract.ExtractionError:
             return []
 
@@ -301,7 +249,7 @@ class Engine:
             mode = mode or resolve_mode(config)
             warnings: list[str] = []
             try:
-                palette = self.build_palette(config, mode, strict_engine=False, warnings=warnings)
+                palette = self.build_palette(config, mode, warnings=warnings)
             except PaletteError as error:
                 return ApplyResult(
                     mode=mode or detect_system_mode(),
@@ -425,7 +373,6 @@ class Engine:
     def status(self) -> dict[str, Any]:
         config = load_config()
         state = State()
-        matugen = _get_matugen()
         wallpaper = self.wallpaper_for(config)
         return {
             "version": VERSION,
@@ -440,11 +387,6 @@ class Engine:
                 "current": str(wallpaper) if wallpaper else None,
                 "light": str(gnome_wallpaper("light")) if gnome_wallpaper("light") else None,
                 "dark": str(gnome_wallpaper("dark")) if gnome_wallpaper("dark") else None,
-            },
-            "matugen": {
-                "available": matugen.available,
-                "version": matugen.version,
-                "binary": str(matugen.binary) if matugen.binary else None,
             },
             "active": state.data.get("last", {}),
             "backends": [
@@ -462,6 +404,7 @@ class Engine:
 __all__ = [
     "ApplyResult",
     "Engine",
+    "clear_source_color_cache",
     "detect_system_mode",
     "gnome_wallpaper",
     "resolve_mode",
