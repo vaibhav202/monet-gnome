@@ -27,11 +27,8 @@ BACKUP_DIR = STATE_DIR / "backup"
 
 CONFIG_FILE = CONFIG_DIR / "config.json"
 STATE_FILE = STATE_DIR / "state.json"
-MATUGEN_CONFIG_FILE = STATE_DIR / "matugen.toml"
 
 INSTALL_DIR = DATA_HOME / "monet-gnome"
-VENDORED_MATUGEN = INSTALL_DIR / "bin" / "matugen"
-
 
 
 def ensure_directories() -> None:
@@ -42,27 +39,3 @@ def ensure_directories() -> None:
 def project_root() -> Path:
     """Return the root of the source tree (or installed data directory)."""
     return Path(__file__).resolve().parent.parent
-
-
-def matugen_candidates() -> list[Path]:
-    candidates: list[Path] = []
-    env_value = os.environ.get("MONET_MATUGEN")
-    if env_value:
-        candidates.append(Path(env_value).expanduser())
-
-    # A vendored binary installed by install.sh.
-    candidates.append(VENDORED_MATUGEN)
-
-    # A binary installed by the user next to the app.
-    candidates.append(_HOME / ".local" / "bin" / "matugen")
-    candidates.append(project_root() / "bin" / "matugen")
-
-    # System locations.
-    candidates.extend(
-        [
-            Path("/usr/local/bin/matugen"),
-            Path("/usr/bin/matugen"),
-            Path("/bin/matugen"),
-        ]
-    )
-    return candidates
