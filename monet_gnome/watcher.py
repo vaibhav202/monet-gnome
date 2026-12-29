@@ -19,6 +19,9 @@ from .config import load_config
 from .engine import BACKGROUND_SCHEMA, INTERFACE_SCHEMA, Engine, resolve_mode
 
 DEBOUNCE_MS = 1200
+# A system light/dark toggle is a single unambiguous event, so react quickly
+# instead of waiting out the full coalescing window.
+MODE_DEBOUNCE_MS = 250
 LOG_FILE = paths.STATE_DIR / "monet-gnome.log"
 _MAX_LOG_BYTES = 512 * 1024
 
@@ -78,6 +81,7 @@ class Watcher:
         self._wallpaper_path: Path | None = None
         self._timeout_id: int | None = None
         self._pending_reason = ""
+        self._config_snapshot: dict[str, Any] | None = None
 
     # -- monitors -----------------------------------------------------------
     def _watch_setting(self, schema: str, key: str, callback: Any) -> None:
@@ -120,7 +124,7 @@ class Watcher:
         config = load_config()
         if config.mode != "auto":
             return
-        self._schedule("system light/dark mode changed")
+        self._schedule("system light/dark mode changed", delay_ms=MODE_DEBOUNCE_MS)
 
     def _on_interface_changed(self, key: str | None = None) -> None:
         # Font/icon choices feed the GDM greeter profile; re-apply so the
@@ -160,7 +164,24 @@ class Watcher:
             if candidate_path:
                 names.append(Path(candidate_path).name)
         if "config.json" in names:
-            self._schedule("configuration changed")
+            # A mode-only save (the GUI's Auto/Light/Dark buttons) is a single
+            # click that should reach the desktop quickly; other preferences
+            # keep the longer coalescing window. Compare against the snapshot
+            # of the last accepted configuration so duplicate file-monitor
+            # events for the same save keep the short delay.
+            current = load_config().to_dict()
+            previous = self._config_snapshot
+            mode_only = (
+                previous is not None
+                and current.get("mode") != previous.get("mode")
+                and all(
+                    value == previous.get(key)
+                    for key, value in current.items()
+                    if key != "mode"
+                )
+            )
+            delay = MODE_DEBOUNCE_MS if mode_only else DEBOUNCE_MS
+            self._schedule("configuration changed", delay_ms=delay)
 
     def _on_wallpaper_changed(self, _monitor: Any, _file: Any, _other: Any, event: Any) -> None:
         if event in (
@@ -194,18 +215,19 @@ class Watcher:
             self._wallpaper_monitor = self._monitor_file(path, self._on_wallpaper_changed)
 
     # -- debounce -----------------------------------------------------------
-    def _schedule(self, reason: str) -> None:
+    def _schedule(self, reason: str, *, delay_ms: int = DEBOUNCE_MS) -> None:
         self._pending_reason = reason
         if self._log_changes:
             log(f"change detected: {reason}", echo=False)
         if self._timeout_id is not None:
             GLib.source_remove(self._timeout_id)
-        self._timeout_id = GLib.timeout_add(DEBOUNCE_MS, self._run_pending)
+        self._timeout_id = GLib.timeout_add(delay_ms, self._run_pending)
 
     def _run_pending(self) -> bool:
         self._timeout_id = None
         reason = self._pending_reason or "change"
         config = load_config()
+        self._config_snapshot = config.to_dict()
         if not config.auto_apply:
             if self._log_changes:
                 log(f"{reason}: automatic re-theming is disabled", echo=False)
@@ -243,6 +265,7 @@ class Watcher:
         self._monitor_directory(paths.CONFIG_DIR, self._on_config_changed)
 
         config = load_config()
+        self._config_snapshot = config.to_dict()
         if apply_on_start and config.auto_apply:
             try:
                 apply_now("startup")
