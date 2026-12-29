@@ -4,14 +4,11 @@ import unittest
 
 from tests.common import reset_environment
 from monet_gnome import colors
-from monet_gnome.matugen import MatugenEngine
 from monet_gnome.palette import (
     MATERIAL_ROLES,
     SCHEME_KEYS,
     TONES,
-    PaletteError,
     build_builtin_palette,
-    normalize_matugen,
     source_colors_from_clusters,
 )
 
@@ -86,8 +83,8 @@ class BuiltinPaletteTests(unittest.TestCase):
     def setUp(self) -> None:
         reset_environment()
 
-    def test_builtin_tracks_matugen_reference_outputs(self) -> None:
-        # Golden values recorded from the reference engine (matugen 4.2.0)
+    def test_builtin_tracks_material_reference_outputs(self) -> None:
+        # Golden values recorded from reference Material You outputs
         # for seed #1e88e5 / tonal-spot in Dec 2026.  The built-in engine
         # is calibrated to track them within a small ΔE2000 tolerance.
         palette = build_builtin_palette("#1e88e5", "tonal-spot")
@@ -250,88 +247,8 @@ class ExtractClusterTests(unittest.TestCase):
         self.assertTrue(source)
 
 
-class NormalizeMatugenTests(unittest.TestCase):
-    def _data(self) -> dict:
-        colors_data = {
-            role: {"dark": {"color": "#102030"}, "default": {"color": "#405060"}, "light": {"color": "#708090"}}
-            for role in MATERIAL_ROLES
-        }
-        colors_data["source_color"] = {"default": {"color": "#a2c630"}}
-        return {
-            "colors": colors_data,
-            "palettes": {
-                "primary": {"0": {"color": "#000000"}, "40": {"color": "#112233"}, "100": {"color": "#ffffff"}},
-            },
-        }
-
-    def test_normalizes_roles_and_palettes(self) -> None:
-        data = self._data()
-        palette = normalize_matugen(
-            data, scheme="tonal-spot", source_colors=["#a2c630", "#36341b"], source_index=1
-        )
-        self.assertEqual(palette.engine, "matugen")
-        for role in MATERIAL_ROLES:
-            self.assertEqual(palette.light[role], "#708090")
-            self.assertEqual(palette.dark[role], "#102030")
-        self.assertEqual(palette.seed, "#a2c630")
-        self.assertEqual(palette.source_colors, ["#a2c630", "#36341b"])
-        self.assertEqual(palette.source_index, 1)
-        self.assertEqual(palette.tonal["primary"], {0: "#000000", 40: "#112233", 100: "#ffffff"})
-
-    def test_default_fallback_and_missing_roles(self) -> None:
-        data = self._data()
-        # Remove dark for most roles; remove whole roles except surface/primary.
-        for role in MATERIAL_ROLES:
-            if role not in ("surface", "primary"):
-                data["colors"].pop(role, None)
-        data["colors"]["primary"].pop("dark")
-        del data["colors"]["surface"]["dark"]["color"]
-        palette = normalize_matugen(data, scheme="rainbow")
-        self.assertEqual(palette.light["primary"], "#708090")
-        self.assertEqual(palette.dark["primary"], "#405060")
-        self.assertEqual(palette.dark["surface"], "#405060")
-        # Missing container roles fall back to the surface color.
-        self.assertEqual(palette.dark["surface_container_high"], palette.dark["surface"])
-        self.assertIn("primary", palette.light)
-        self.assertIn("error", palette.light)
-        self.assertIn("success", palette.light)
-        self.assertNotIn("not_set", palette.light)
-
-    def test_invalid_input_raises(self) -> None:
-        with self.assertRaises(PaletteError):
-            normalize_matugen({}, "tonal-spot")
-        with self.assertRaises(PaletteError):
-            normalize_matugen({"colors": []}, "tonal-spot")
-
-
-class MatugenOptionalTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls.matugen = MatugenEngine()
-        if not cls.matugen.available:
-            raise unittest.SkipTest("matugen binary is not available")
-
-    def test_manual_seed_and_schemes(self) -> None:
-        for scheme in ("tonal-spot", "expressive", "monochrome"):
-            palette = self.matugen.generate(seed="#ff5500", scheme=scheme, mode="dark")
-            self.assertEqual(palette.engine, "matugen")
-            self.assertEqual(palette.seed, "#ff5500")
-            self.assertEqual(palette.scheme, scheme)
-            self.assertEqual(len(palette.light), 61)
-            self.assertEqual(len(palette.dark), 61)
-            self.assertIn("error", palette.light)
-            self.assertIn("inverse_on_surface", palette.dark)
-        mono = self.matugen.generate(seed="#ff5500", scheme="monochrome", mode="dark")
-        for mode in ("light", "dark"):
-            r, g, b = colors.hex_to_rgb(mono.roles(mode)["primary"])
-            self.assertLessEqual(max(r, g, b) - min(r, g, b), 3)
-
+class BuiltinContrastTests(unittest.TestCase):
     def test_contrast_changes_palette(self) -> None:
-        normal = self.matugen.generate(seed="#3584e4", scheme="tonal-spot", mode="dark", contrast=0.0)
-        high = self.matugen.generate(seed="#3584e4", scheme="tonal-spot", mode="dark", contrast=0.8)
-        self.assertNotEqual(normal.dark, high.dark)
-
-    def test_builtin_contrast_changes_palette(self) -> None:
         normal = build_builtin_palette("#3584e4", "tonal-spot", contrast=0.0)
         high = build_builtin_palette("#3584e4", "tonal-spot", contrast=1.0)
         low = build_builtin_palette("#3584e4", "tonal-spot", contrast=-1.0)
@@ -339,26 +256,13 @@ class MatugenOptionalTests(unittest.TestCase):
         self.assertNotEqual(normal.dark, low.dark)
         self.assertNotEqual(high.dark, low.dark)
         # Positive contrast widens on-surface separation in both modes.
-        for mode, roles in (("dark", "dark"), ("light", "light")):
+        for mode in ("dark", "light"):
             normal_roles = normal.roles(mode)
             high_roles = high.roles(mode)
             self.assertGreater(
                 colors.contrast_ratio(high_roles["on_surface"], high_roles["surface"]),
                 colors.contrast_ratio(normal_roles["on_surface"], normal_roles["surface"]),
             )
-
-    def test_wallpaper_source_colors_and_indices(self) -> None:
-        from tests.common import WALLPAPER
-
-        colors_list = self.matugen.source_colors(WALLPAPER)
-        self.assertGreaterEqual(len(colors_list), 2)
-        palette = self.matugen.generate(
-            wallpaper=WALLPAPER, scheme="rainbow", mode="dark", source_index=1, source_colors=colors_list
-        )
-        self.assertEqual(palette.seed, colors_list[1])
-        self.assertEqual(palette.source_index, 1)
-        self.assertEqual(palette.source_colors, colors_list)
-        self.assertEqual(len(palette.tonal["primary"]), 18)
 
 
 if __name__ == "__main__":
