@@ -44,6 +44,9 @@ def _parse_palette(text: str) -> dict[str, dict[str, str]]:
 class PtyxisTests(unittest.TestCase):
     def setUp(self) -> None:
         reset_environment()
+        available, _detail = ptyxis.available()
+        if not available:
+            self.skipTest("Ptyxis schema not installed")
         palette = build_builtin_palette(
             "#3584e4", "expressive", ["#3584e4", "#7a3e9d"], 1
         )
