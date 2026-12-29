@@ -41,7 +41,6 @@ class CliTests(unittest.TestCase):
     def test_preview_json_uses_requested_settings(self) -> None:
         code, out, err = invoke(
             "preview",
-            "--engine", "builtin",
             "--seed", "#3584e4",
             "--scheme", "expressive",
             "--mode", "dark",
@@ -58,7 +57,6 @@ class CliTests(unittest.TestCase):
     def test_apply_status_and_reset_roundtrip(self) -> None:
         code, out, err = invoke(
             "apply",
-            "--engine", "builtin",
             "--seed", "#3584e4",
             "--scheme", "expressive",
             "--mode", "dark",
@@ -142,7 +140,6 @@ class CliTests(unittest.TestCase):
     def test_apply_dry_run_does_not_persist(self) -> None:
         code, out, err = invoke(
             "apply",
-            "--engine", "builtin",
             "--seed", "#3584e4",
             "--scheme", "rainbow",
             "--dry-run",
