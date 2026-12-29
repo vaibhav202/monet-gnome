@@ -120,6 +120,8 @@ def _has_key(settings: Gio.Settings, key: str) -> bool:
 
 
 def _interface_set(key: str, value: str) -> None:
+    if not gsettings.has_schema("org.gnome.desktop.interface"):
+        return
     settings = Gio.Settings.new("org.gnome.desktop.interface")
     if _has_key(settings, key):
         settings.set_string(key, value)
@@ -127,6 +129,8 @@ def _interface_set(key: str, value: str) -> None:
 
 
 def _background_set(key: str, value: str) -> None:
+    if not gsettings.has_schema("org.gnome.desktop.background"):
+        return
     settings = Gio.Settings.new("org.gnome.desktop.background")
     if _has_key(settings, key):
         settings.set_string(key, value)
