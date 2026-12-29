@@ -200,11 +200,15 @@ def _atomic_write(path: Path, data: bytes | str, mode: int = 0o644) -> None:
         dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp"
     )
     try:
+        # chmod the descriptor, never the path: the temporary file lives in a
+        # directory the invoking user may own, where a racing process could
+        # swap the path for a symlink to a system file (TOCTOU privilege
+        # escalation when running as root).
+        os.fchmod(descriptor, mode)
         with os.fdopen(descriptor, "wb") as handle:
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
-        os.chmod(temporary, mode)
         os.replace(temporary, path)
     finally:
         try:
@@ -938,20 +942,13 @@ def sync_spool(*, root: Path = Path("/")) -> dict[str, Any]:
                 icons_ok = False
         else:
             _remove_system_icons(root)
-        if not icons_ok and request.get("icons"):
-            # Strip the dangling reference so later syncs stay clean.
-            request["icons"] = None
-            request["icon_theme"] = None
-            _atomic_write(
-                spool / REQUEST_FILE,
-                json.dumps(request, sort_keys=True) + "\n",
-                0o600,
-            )
-            try:
-                owner = spool.stat()
-                os.chown(spool / REQUEST_FILE, owner.st_uid, owner.st_gid)
-            except OSError:
-                pass
+        # Do not rewrite request.json here even when the icon reference went
+        # stale: the spool is owned by the invoking user, and a root-side
+        # chown/chmod through a path the user controls is a privilege
+        # escalation vector (a planted symlink is followed by chown).  The
+        # user process rewrites the request on every apply, so the stale
+        # reference disappears on the next real sync; syncs only run when
+        # request.json itself changes, so nothing loops in the meantime.
         interface = _clean_interface(request.get("interface"))
         if not icons_ok and interface.get("icon-theme") in KNOWN_ICON_THEMES:
             interface.pop("icon-theme", None)
