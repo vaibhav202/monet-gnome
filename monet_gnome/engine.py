@@ -376,6 +376,14 @@ class Engine:
         state = State()
         config = load_config()
         timestamp = _dt.datetime.now().isoformat(timespec="seconds")
+        if not dry_run and config.auto_apply:
+            # Reset must win over the running daemon: it re-applies whenever
+            # it notices our dconf restores (icon theme, fonts) or the
+            # config.json rewrite, which used to silently undo the reset.
+            # Turn automatic re-theming off first so every change the daemon
+            # saw during the reset is ignored; the CLI and GUI say so.
+            config.auto_apply = False
+            save_config(config)
         reports: list[BackendReport] = []
         for backend in reversed(BACKENDS):
             try:
