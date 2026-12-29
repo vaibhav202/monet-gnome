@@ -39,10 +39,8 @@ your original look.
 - **Generated GNOME Shell theme**: recolors the Shell stylesheet installed on
   your system at apply time — panel, overview, dash, OSDs, dialogs and lock
   screen — without copying or redistributing GNOME's CSS.
-- **Built-in OKLCH engine** by default — no downloads, works offline. The
-  optional [matugen](https://github.com/InioX/matugen) engine (pinned
-  v4.2.0) can be installed with `--with-matugen` for the complete
-  Material scheme family exactly as upstream generates it.
+- **Built-in OKLCH engine** — no downloads, works offline. It generates the
+  full Material You scheme family directly from one canonical palette.
 
 ---
 
@@ -66,7 +64,7 @@ your original look.
   GTK/Qt action names get modern symbolic artwork instead of GNOME Classic
   bitmaps. Third-party icon themes stay untouched.
 - 🪶 **Works out of the box** — the built-in color engine needs no
-  downloads (matugen is optional via `./install.sh --with-matugen`).
+  downloads or external binaries.
 
 ---
 
@@ -108,9 +106,6 @@ your original look.
   (`/usr/share/gdm/dconf`), `pkexec`/polkit for the one-time administrator
   authorization, and systemd for automatic later updates. Without GDM the
   switch is shown disabled and everything else works normally.
-- `curl` or `wget`, `tar` and `sha256sum` only when installing the optional
-  matugen engine with `--with-matugen`.
-
 Debian / Ubuntu package hints:
 
 ```bash
@@ -151,26 +146,18 @@ cd monet-gnome
 | Desktop entry | `~/.local/share/applications/io.github.monetgnome.Monet.desktop` |
 | App icon | `~/.local/share/icons/hicolor/scalable/apps/io.github.monetgnome.Monet.svg` |
 | AppStream metadata | `~/.local/share/metainfo/io.github.monetgnome.Monet.metainfo.xml` |
-| matugen 4.2.0 (optional, `--with-matugen`) | `~/.local/share/monet-gnome/bin/matugen` |
 | systemd user unit | `~/.config/systemd/user/monet-gnome.service` |
 
 Installer options:
 
 ```bash
-./install.sh --with-matugen  # also download the optional matugen engine (built-in is default)
 ./install.sh --no-service    # install the unit but do not enable/start it
 ./install.sh --apply         # generate and apply the theme immediately
 ./install.sh --help
 ```
 
-The installer checks for GTK4/libadwaita and copies the app. With
-`--with-matugen` it also downloads the
-pinned matugen release
-`https://github.com/InioX/matugen/releases/download/v4.2.0/matugen-4.2.0-x86_64.tar.gz`
-and verifies its SHA-256 before installing it. If the download fails it warns
-and continues with the built-in engine; a checksum mismatch aborts the install.
-(On non-x86_64 machines matugen is skipped automatically unless you provide a
-`MONET_MATUGEN_URL` / `MONET_MATUGEN_SHA256`.)
+The installer checks for GTK4/libadwaita and copies the app. It also removes
+artefacts left by older versions that installed an external palette engine.
 
 Finally it enables and starts `monet-gnome.service` for your user session. The
 daemon applies your settings on startup, so the desktop is themed right away
@@ -225,9 +212,8 @@ The window has a top tab bar with four pages:
      to deriving the seed from the wallpaper.
    - **Wallpaper color**: when using the wallpaper seed and several colors
      were extracted, pick which one drives the palette (the selected swatch
-     shows a check mark). For matugen, this is its `--source-color-index`.
-   - **Color engine**: Built-in (default) or matugen.
-   - **Extra contrast**: raise or lower palette contrast (−1 to 1); works with both engines.
+     shows a check mark).
+   - **Extra contrast**: raise or lower palette contrast (−1 to 1).
    - **Accent-colored folders**: tint default Adwaita folders and modernize
      legacy GTK/Qt action icons.
 2. **Apps** — switches for Qt, Flatpak, Ptyxis, Zed, VS Code, Firefox and
@@ -256,7 +242,7 @@ settings and the Qt environment.
 monet-gnome apply                       # build palette + apply to enabled backends
 monet-gnome apply --dry-run             # show what would happen, change nothing
 monet-gnome apply --scheme expressive --mode dark
-monet-gnome apply --seed '#ff5500' --engine builtin
+monet-gnome apply --seed '#ff5500'
 monet-gnome apply --source-index 1 --contrast 0.3
 monet-gnome apply --wallpaper ~/Pictures/wall.jpg
 monet-gnome apply --no-apply-qt --no-apply-flatpak
@@ -268,12 +254,12 @@ monet-gnome apply --json
 monet-gnome preview --scheme rainbow --mode light   # terminal palette preview
 monet-gnome preview --seed '#3584e4' --json
 
-monet-gnome set scheme=rainbow mode=auto engine=matugen
+monet-gnome set scheme=rainbow mode=auto
 monet-gnome set apply_flatpak=true apply_shell=true --apply
 monet-gnome set apply_gdm=true --apply   # first time asks for admin authorization
 monet-gnome config [--json]
 
-monet-gnome status [--json]             # system, wallpaper, engine, active theme
+monet-gnome status [--json]             # system, wallpaper, active theme
 monet-gnome schemes                     # all schemes with sample primary colors
 monet-gnome doctor                      # dependency and environment check
 monet-gnome reset [--dry-run]           # undo all Monet changes
@@ -291,7 +277,7 @@ use `--flag` / `--no-flag` on `apply` and `key=true|false` with `set`.
 ## 🔧 For tinkerers
 
 <details>
-<summary><strong>How theming works, palette engines, settings &amp; design notes (details)</strong></summary>
+<summary><strong>How theming works, palette engine, settings &amp; design notes (details)</strong></summary>
 
 ## How theming works
 
@@ -415,8 +401,8 @@ running Flatpak apps in its apply warnings so you know which ones to restart.
 
 All app backends consume the same canonical light/dark `ThemeDocument` that
 drives Monet's GTK, Qt and Shell themes. It contains normalized Material roles
-plus semantic UI, ANSI terminal and syntax tokens, and works identically with
-matugen and the built-in OKLCH engine. Each integration writes native files
+plus semantic UI, ANSI terminal and syntax tokens, all generated by the
+built-in OKLCH engine. Each integration writes native files
 that the app reads at runtime (no per-app Python code generation at launch).
 
 **Ptyxis** — Monet writes `Monet.palette` to
@@ -580,36 +566,28 @@ The background engine (`monet-gnome daemon`, run by
 - the active wallpaper file itself (so replacing the image triggers a refresh),
 - `~/.config/monet-gnome/` for saved preference changes.
 
-Changes are debounced (1.2 s) and then re-applied if **Automatic re-theming**
-is enabled. Logs go to `~/.local/state/monet-gnome/monet-gnome.log`. If the
+Wallpaper, config and other changes are debounced (1.2 s); system light/dark
+toggles and mode-only preference changes use a 0.25 s delay so switching mode
+feels immediate. Re-apply happens when **Automatic re-theming** is enabled. The
+palette already contains both light and dark role sets, and extracted
+wallpaper colors are cached per image, so a mode switch reuses the existing
+palette instead of analysing the wallpaper again. Logs go to
+`~/.local/state/monet-gnome/monet-gnome.log`. If the
 configured wallpaper URI points at a GNOME XML wallpaper descriptor, Monet
 resolves its first existing `<filename>` image.
 
 ---
 
-## Palette engines
+## Palette engine
 
-| Engine | When it runs | Notes |
-| --- | --- | --- |
-| `builtin` (default) | always the built-in OKLCH generator | Zero external dependencies; all ten schemes and extra contrast |
-| `matugen` (optional) | always matugen | Installed only with `./install.sh --with-matugen`; errors clearly if missing or fails |
-
-Both engines produce light and dark schemes covering the Material roles
-(primary/secondary/tertiary families, containers, surfaces and surface
-containers, outline, error, inverse and fixed roles) plus semantic success and
-warning colors, and both honor the **Extra contrast** setting. Configs saved by
-older releases with the removed `auto` engine migrate to `builtin`.
-
-- **matugen v4.2.0** is the optional engine and implements all ten schemes,
-  the full Material scheme family, `--source-color-index` extraction and
-  `--contrast` tuning. Monet looks for it in `$MONET_MATUGEN`,
-  `~/.local/share/monet-gnome/bin/matugen`, `~/.local/bin/matugen`,
-  `./bin/matugen`, `/usr/local/bin/matugen`, `/usr/bin/matugen` and
-  `/bin/matugen`. It runs with an isolated config at
-  `~/.local/state/monet-gnome/matugen.toml` and its own cache directory.
-- **Built-in OKLCH engine** generates all ten schemes from OKLab/OKLCH color
-  math and extracts wallpaper colors with GdkPixbuf + k-means clustering. It
-  is always available and is the default engine.
+The **built-in OKLCH engine** generates all ten schemes from OKLab/OKLCH color
+math and extracts wallpaper colors with GdkPixbuf + k-means clustering. It has
+no external dependencies and is always available. It produces light and dark
+schemes covering the Material roles (primary/secondary/tertiary families,
+containers, surfaces and surface containers, outline, error, inverse and fixed
+roles) plus semantic success and warning colors, and honors the **Extra
+contrast** setting. Configs saved by older releases with a removed engine
+field still load; the built-in engine is always used.
 
 ### Schemes
 
@@ -636,10 +614,9 @@ Preferences live in `~/.config/monet-gnome/config.json`:
 | --- | --- | --- |
 | `mode` | `auto` | `auto`, `light` or `dark` |
 | `scheme` | `tonal-spot` | one of the ten scheme keys |
-| `engine` | `builtin` | `builtin` or `matugen` |
 | `seed` | `auto` | `auto` (wallpaper) or `#rrggbb` |
 | `source_index` | `0` | which extracted wallpaper color to use (0–7) |
-| `contrast` | `0.0` | palette contrast adjustment (−1.0 to 1.0); applies to both engines |
+| `contrast` | `0.0` | palette contrast adjustment (−1.0 to 1.0) |
 | `wallpaper` | `""` | optional explicit wallpaper path instead of GNOME's |
 | `apply_gtk4` | `true` | write GTK4/libadwaita CSS |
 | `apply_gtk3` | `true` | write GTK3 CSS and pick light/dark theme variant |
@@ -666,7 +643,6 @@ Monet stores state in `~/.local/state/monet-gnome/`:
   summary.
 - `backup/` — backups of files it modified (such as an existing Qt env file,
   `kdeglobals`, user theme stylesheet or Shell extension file).
-- `matugen.toml` and `matugen-xdg/` — isolated matugen configuration.
 - `monet-gnome.log` — background daemon log.
 
 Its cache lives in `~/.cache/monet-gnome/`.
@@ -705,8 +681,8 @@ Uninstall:
 ```
 
 `uninstall.sh` stops and disables `monet-gnome.service` first, then removes the
-package, launcher, desktop entry, icon, AppStream metadata, unit file and any
-bundled matugen binary. With the default reset it also removes the generated
+package, launcher, desktop entry, icon, AppStream metadata and unit file.
+With the default reset it also removes the generated
 Shell theme and Monet's Shell extension and restores your User Themes settings.
 Reinstall later and run `monet-gnome reset` if you leave Monet changes in place
 with `--no-reset`.
@@ -743,10 +719,8 @@ CLI, including reset restoration. Dedicated modules cover the canonical
 `test_zed.py`, `test_vscode.py`, `test_firefox.py`), including JSONC/CSS/user.js
 preservation, backups, dry runs and restore semantics. `tests/test_gdm.py`
 exercises the GDM helper against a temporary fake filesystem root, including
-staged installs, spool sync, removal, validation and failure handling. Tests
-that need matugen are skipped when no binary is found; set
-`MONET_MATUGEN=/path/to/matugen` to run them and exercise real matugen
-generation. Shell stylesheet tests validate the generated CSS with GNOME
+staged installs, spool sync, removal, validation and failure handling. Shell
+stylesheet tests validate the generated CSS with GNOME
 Shell's own St stylesheet loader when `gjs` and the Mutter/St typelibs are
 installed, and skip that check otherwise. Compile check:
 
@@ -812,9 +786,6 @@ python3 -m py_compile monet_gnome/*.py
   (for example SVG) leave the login background untouched. If systemd system
   units are unavailable, subsequent GDM updates ask for `pkexec`
   authorization again.
-- The matugen binary is an external GPL-2.0 program downloaded from its
-  official GitHub release at install time; it is not vendored or linked into
-  this repository. Monet itself is MIT licensed.
 
 ---
 
@@ -838,9 +809,6 @@ hack on Monet, that's fine; just make sure the result is tested.
 ## 📄 License
 
 Monet GNOME is released under the [MIT License](LICENSE).
-
-It can optionally use [matugen](https://github.com/InioX/matugen) by InioX,
-licensed under GPL-2.0, as a separate executable.
 
 The bundled GTK3 base theme, [adw-gtk3](https://github.com/lassekongo83/adw-gtk3)
 v6.5 by lassekongo83, is licensed under LGPL-2.1 (see
