@@ -133,6 +133,13 @@ def _kmeans(
     ]
 
 
+# Oklab chroma below this reads as grey on screen.  A large near-grey area
+# (sky, concrete, a solid background) would otherwise outrank small vivid
+# patches and wash out the whole palette, so grey clusters only seed the
+# palette when the wallpaper has nothing more colourful to offer.
+MIN_SEED_CHROMA = 0.03
+
+
 def extract_clusters(path: str) -> list[dict[str, Any]]:
     """Return wallpaper clusters sorted from most to least useful as a seed."""
     points = _load_pixels(path)
@@ -161,7 +168,8 @@ def extract_clusters(path: str) -> list[dict[str, Any]]:
         )
 
     clusters.sort(key=lambda item: item["score"], reverse=True)
-    return clusters
+    colourful = [item for item in clusters if item["chroma"] >= MIN_SEED_CHROMA]
+    return colourful or clusters
 
 
 def extract_source_colors(path: str, limit: int = 5) -> list[str]:
