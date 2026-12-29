@@ -26,6 +26,5 @@ jobs:
       - name: Run test suite
         env:
           GSETTINGS_BACKEND: memory
-          MONET_MATUGEN: /usr/bin/matugen
         run: |
           python3 -m unittest discover -s tests -t .
