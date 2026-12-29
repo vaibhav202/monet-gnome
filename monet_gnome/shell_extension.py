@@ -14,6 +14,7 @@ stylesheet when it is disabled.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +23,8 @@ from . import paths
 EXTENSION_UUID = "monet-gnome-shell@monetgnome.local"
 EXTENSION_NAME = "Monet GNOME Shell Theme"
 SHELL_VERSIONS = ["45", "46", "47", "48", "49", "50", "51"]
+# ExtensionState.ENABLED in GNOME 45, renamed ACTIVE in 46.
+_STATE_ACTIVE = 1
 
 EXTENSION_JS = """\
 // Managed by Monet GNOME. Do not edit.
@@ -157,6 +160,38 @@ def extension_js() -> str:
     return EXTENSION_JS
 
 
+def is_running() -> bool:
+    """Whether the live GNOME Shell has this extension loaded and active.
+
+    ``enabled-extensions`` is not enough: a newly installed extension is listed
+    there at once but only loaded after the next login.  Any failure to ask the
+    Shell counts as not running, which keeps the User Themes fallback.
+    """
+    if not os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
+        return False
+    try:
+        import gi
+
+        gi.require_version("Gio", "2.0")
+        from gi.repository import Gio, GLib
+
+        reply = Gio.bus_get_sync(Gio.BusType.SESSION, None).call_sync(
+            "org.gnome.Shell",
+            "/org/gnome/Shell",
+            "org.gnome.Shell.Extensions",
+            "GetExtensionInfo",
+            GLib.Variant("(s)", (EXTENSION_UUID,)),
+            GLib.VariantType.new("(a{sv})"),
+            Gio.DBusCallFlags.NO_AUTO_START,
+            2000,
+            None,
+        )
+        (info,) = reply.unpack()
+    except Exception:  # noqa: BLE001 - no Shell, no bus or no gi
+        return False
+    return info.get("state") == _STATE_ACTIVE
+
+
 def files() -> dict[Path, str]:
     directory = extension_dir()
     return {
@@ -172,5 +207,6 @@ __all__ = [
     "extension_dir",
     "extension_js",
     "files",
+    "is_running",
     "metadata",
 ]
