@@ -175,9 +175,11 @@ and continues with the built-in engine; a checksum mismatch aborts the install.
 Finally it enables and starts `monet-gnome.service` for your user session. The
 daemon applies your settings on startup, so the desktop is themed right away
 when automatic re-theming is on (the default). If GNOME's *User Themes*
-extension is missing, the installer offers to install it via `pkexec`
-(package `gnome-shell-extensions`); Monet selects its own theme automatically
-on first apply either way. Check it with:
+extension is missing, the installer prints the command to install it
+(`sudo apt install gnome-shell-extensions`, `sudo dnf install
+gnome-shell-extension-user-theme` or `sudo pacman -S gnome-shell-extensions`);
+Monet selects its own theme automatically on first apply either way. Check the
+service with:
 
 ```bash
 systemctl --user status monet-gnome.service
@@ -191,8 +193,9 @@ PATH="$HOME/.local/bin:$PATH"`) or run `~/.local/bin/monet-gnome`.
 ## 🖥️ Compatibility
 
 - **Tested on GNOME 48** (GTK 4.18 / libadwaita 1.7). The bundled GNOME Shell
-  extension declares support for **GNOME 45–50**.
-- **GNOME 51 and newer are not tested yet.** App theming uses stable GTK/Qt
+  extension declares support for **GNOME 45–51**.
+- **GNOME 51 has only been lightly tested** (Fedora 45 live session and VM), and
+  **52 and newer are not tested yet.** App theming uses stable GTK/Qt
   APIs and should keep working, but GNOME Shell and GDM theming may need
   updates when a new Shell release changes its stylesheet or APIs. Run
   `monet-gnome doctor` any time to see what your system supports.
