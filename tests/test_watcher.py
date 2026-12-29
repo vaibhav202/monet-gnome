@@ -5,10 +5,11 @@ from __future__ import annotations
 import json
 import os
 import unittest
+from unittest import mock
 
 from tests.common import WALLPAPER, reset_environment
 from monet_gnome import paths, watcher
-from monet_gnome.config import update_config
+from monet_gnome.config import Config, load_config, save_config, update_config
 from gi.repository import Gio, GLib
 
 
@@ -17,10 +18,12 @@ class WatcherMonitorTests(unittest.TestCase):
         reset_environment()
         self.watcher = watcher.Watcher(log_changes=False)
         self.reasons: list[str] = []
+        self.delays: list[int] = []
         self.loop: GLib.MainLoop | None = None
 
-        def schedule(reason: str) -> None:
+        def schedule(reason: str, *, delay_ms: int = watcher.DEBOUNCE_MS) -> None:
             self.reasons.append(reason)
+            self.delays.append(delay_ms)
             if self.loop is not None and self.loop.is_running():
                 self.loop.quit()
 
@@ -91,17 +94,57 @@ class WatcherMonitorTests(unittest.TestCase):
     def test_color_scheme_and_wallpaper_setting_callbacks(self) -> None:
         self.watcher._on_color_scheme()
         self.assertEqual(self.reasons, ["system light/dark mode changed"])
+        self.assertEqual(self.delays, [watcher.MODE_DEBOUNCE_MS])
+        self.assertLess(watcher.MODE_DEBOUNCE_MS, watcher.DEBOUNCE_MS)
         self.reasons.clear()
+        self.delays.clear()
         update_config(mode="dark")
         self.watcher._on_color_scheme()
         self.assertEqual(self.reasons, [])
 
         self.watcher._on_wallpaper_uri()
         self.assertEqual(self.reasons, ["wallpaper setting changed"])
+        self.assertEqual(self.delays, [watcher.DEBOUNCE_MS])
         self.reasons.clear()
+        self.delays.clear()
         update_config(seed="#ff5500")
         self.watcher._on_wallpaper_uri()
         self.assertEqual(self.reasons, [])
+
+    def test_mode_only_config_change_uses_short_debounce(self) -> None:
+        save_config(Config(mode="auto", scheme="tonal-spot", seed="#3584e4"))
+        self.watcher._config_snapshot = Config(
+            mode="auto", scheme="tonal-spot", seed="#3584e4"
+        ).to_dict()
+        target = Gio.File.new_for_path(str(paths.CONFIG_FILE))
+
+        update_config(mode="dark")
+        self.watcher._on_config_changed(
+            None, target, None, Gio.FileMonitorEvent.CHANGED
+        )
+        # A duplicate event for the same save must not lengthen the delay.
+        self.watcher._on_config_changed(
+            None, target, None, Gio.FileMonitorEvent.CHANGED
+        )
+        self.assertEqual(self.reasons, ["configuration changed", "configuration changed"])
+        self.assertEqual(
+            self.delays, [watcher.MODE_DEBOUNCE_MS, watcher.MODE_DEBOUNCE_MS]
+        )
+
+        self.reasons.clear()
+        self.delays.clear()
+        update_config(mode="light", scheme="rainbow")
+        self.watcher._on_config_changed(
+            None, target, None, Gio.FileMonitorEvent.CHANGED
+        )
+        self.assertEqual(self.delays, [watcher.DEBOUNCE_MS])
+
+        # _run_pending accepts the new configuration as the baseline.
+        self.watcher._pending_reason = "configuration changed"
+        self.watcher._refresh_wallpaper_monitor = lambda: None  # type: ignore[method-assign]
+        with mock.patch.object(watcher, "apply_now"):
+            self.assertEqual(self.watcher._run_pending(), False)
+        self.assertEqual(self.watcher._config_snapshot, load_config().to_dict())
 
     def test_wallpaper_file_replacement_is_detected(self) -> None:
         monitor = self.watcher._monitor_file(WALLPAPER, self.watcher._on_wallpaper_changed)
