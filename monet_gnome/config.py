@@ -14,14 +14,12 @@ from .util import atomic_write, read_text
 _HEX_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 
 MODES = ("auto", "light", "dark")
-ENGINES = ("builtin", "matugen")
 
 
 @dataclass
 class Config:
     mode: str = "auto"
     scheme: str = "tonal-spot"
-    engine: str = "builtin"
     seed: str = "auto"
     source_index: int = 0
     contrast: float = 0.0
@@ -49,9 +47,6 @@ class Config:
             self.mode = "auto"
         if self.scheme not in SCHEME_KEYS:
             self.scheme = "tonal-spot"
-        if self.engine not in ENGINES:
-            # Includes legacy "auto" configs: the built-in engine is the default.
-            self.engine = "builtin"
         if self.seed != "auto" and not _HEX_RE.match(self.seed):
             self.seed = "auto"
         if self.seed != "auto":
