@@ -346,6 +346,23 @@ class EngineFlowTests(unittest.TestCase):
         # Preferences are kept, not wiped.
         self.assertEqual(load_config().scheme, "rainbow")
 
+    def test_reset_disables_auto_apply_so_daemon_cannot_undo_it(self) -> None:
+        # The daemon re-applies whenever it notices reset's dconf restores
+        # (icon theme, fonts) or the config rewrite, which silently undid a
+        # reset.  Reset must switch automatic re-theming off first.
+        config = Config(engine="builtin", scheme="rainbow", mode="dark", seed="#e62d42")
+        self.assertTrue(config.auto_apply)
+        result = Engine().apply(config=config, save=True)
+        self.assertTrue(result.ok, [(r.key, r.status, r.detail) for r in result.reports])
+        self.assertTrue(load_config().auto_apply)
+
+        Engine().reset()
+        self.assertFalse(load_config().auto_apply)
+
+        # Dry runs never touch the flag; a later dry reset keeps it off.
+        Engine().reset(dry_run=True)
+        self.assertFalse(load_config().auto_apply)
+
     def test_dry_run_changes_nothing(self) -> None:
         config = Config(engine="builtin", seed="#ff5500", mode="dark", apply_flatpak=False)
         result = Engine().apply(config=config, dry_run=True)
