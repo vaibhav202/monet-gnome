@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import sys
+from pathlib import Path
 from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Any
 
@@ -17,7 +18,6 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
 from . import backends, colors, paths
 from .config import Config, load_config, save_config
 from .engine import Engine, resolve_mode
-from .matugen import MatugenEngine
 from .palette import SCHEMES, SCHEME_KEYS, Palette
 from .paths import APP_ID, VERSION
 from .preview import (
@@ -41,9 +41,6 @@ SCHEME_DESCRIPTIONS = {
     "neutral": "Soft and muted",
     "smart": "Best match for your wallpaper",
 }
-
-ENGINE_KEYS = ("builtin", "matugen")
-ENGINE_LABELS = ("Built-in", "matugen")
 
 SWITCH_CONFIG = (
     (
@@ -189,8 +186,6 @@ class MonetWindow(Adw.ApplicationWindow):
         self.set_size_request(420, 520)
 
         self.config: Config = load_config()
-        self.matugen = MatugenEngine()
-        self.matugen_available = self.matugen.available
         self.engine = Engine()
 
         self._closed = False
@@ -201,6 +196,7 @@ class MonetWindow(Adw.ApplicationWindow):
         self._preview_signature: tuple[Any, ...] | None = None
         self._preview_ready = False
         self.preview_palette: Palette | None = None
+        self._preview_warnings: list[str] = []
         self.preview_mode: str = resolve_mode(self.config)
         self.source_colors: list[str] = []
         self._source_buttons: list[Gtk.Button] = []
@@ -258,11 +254,14 @@ class MonetWindow(Adw.ApplicationWindow):
         toolbar = Adw.ToolbarView()
         header = Adw.HeaderBar()
 
+        # Created here and placed in the preview card heading (see
+        # _build_preview_card) so the header stays clean and the action sits
+        # next to what it applies.
         self.apply_button = Gtk.Button(label="Apply")
         self.apply_button.add_css_class("suggested-action")
         self.apply_button.set_tooltip_text("Apply theme (Ctrl+Enter)")
+        self.apply_button.set_valign(Gtk.Align.CENTER)
         self.apply_button.connect("clicked", self._on_apply)
-        header.pack_end(self.apply_button)
 
         menu = Gio.Menu()
         menu.append("Reload Wallpaper Colors", "win.refresh")
@@ -330,7 +329,9 @@ class MonetWindow(Adw.ApplicationWindow):
         switcher_bar.set_reveal(False)
         toolbar.add_bottom_bar(switcher_bar)
 
-        condition = Adw.BreakpointCondition.parse("max-width: 550sp")
+        # Keep the top switcher only while its four labels fit comfortably;
+        # below this width the bottom switcher bar avoids ellipsizing them.
+        condition = Adw.BreakpointCondition.parse("max-width: 720sp")
         breakpoint = Adw.Breakpoint.new(condition)
 
         def _apply_breakpoint(_breakpoint: Adw.Breakpoint) -> None:
@@ -392,6 +393,7 @@ class MonetWindow(Adw.ApplicationWindow):
         self.preview_spinner.set_valign(Gtk.Align.CENTER)
         self.preview_spinner.set_size_request(20, 20)
         header.append(self.preview_spinner)
+        header.append(self.apply_button)
         card.append(header)
 
         tiles = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12, homogeneous=True)
@@ -557,13 +559,6 @@ class MonetWindow(Adw.ApplicationWindow):
         self.source_row.add_suffix(self.source_box)
         group.add(self.source_row)
 
-        # Engine ---------------------------------------------------------------
-        self.engine_row = Adw.ComboRow()
-        self.engine_row.set_title("Color engine")
-        self.engine_row.set_model(Gtk.StringList.new(list(ENGINE_LABELS)))
-        self.engine_row.connect("notify::selected", self._on_engine_changed)
-        group.add(self.engine_row)
-
         # Contrast -------------------------------------------------------------
         self.contrast_row = Adw.SpinRow.new(
             Gtk.Adjustment(value=0.0, lower=-1.0, upper=1.0, step_increment=0.05, page_increment=0.1, page_size=0.0),
@@ -649,8 +644,6 @@ class MonetWindow(Adw.ApplicationWindow):
         self._mode_buttons[config.mode].set_active(True)
         if config.scheme in SCHEME_KEYS:
             self.scheme_row.set_selected(SCHEME_KEYS.index(config.scheme))
-        if config.engine in ENGINE_KEYS:
-            self.engine_row.set_selected(ENGINE_KEYS.index(config.engine))
         self.contrast_row.set_value(float(config.contrast))
         self.accent_folders_row.set_active(bool(config.accent_folders))
 
@@ -665,19 +658,34 @@ class MonetWindow(Adw.ApplicationWindow):
 
     # -- small helpers ------------------------------------------------------
     @staticmethod
-    def _signature_of(config: Config) -> tuple[Any, ...]:
+    def _signature_of(config: Config, wallpaper: Any = None) -> tuple[Any, ...]:
+        # Mode is deliberately absent: one palette already contains both the
+        # light and dark roles, so switching mode reuses it. Only an automatic
+        # seed depends on the wallpaper, and GNOME may use a different image
+        # for dark mode, so that identity is part of the key only then.
+        if config.seed != "auto":
+            return (
+                config.scheme,
+                config.seed,
+                round(float(config.contrast), 3),
+            )
+        if wallpaper is None:
+            wallpaper_key: tuple[Any, ...] = (None,)
+        else:
+            try:
+                resolved = Path(wallpaper).resolve()
+                stat = resolved.stat()
+                wallpaper_key = (str(resolved), stat.st_mtime_ns, stat.st_size)
+            except OSError:
+                wallpaper_key = (str(wallpaper),)
         return (
             config.scheme,
-            config.mode,
-            config.engine,
             config.seed,
             int(config.source_index),
             round(float(config.contrast), 3),
             config.wallpaper,
+            wallpaper_key,
         )
-
-    def _signature(self) -> tuple[Any, ...]:
-        return self._signature_of(self.config)
 
     def _toast(self, message: str, timeout: int = 3) -> None:
         toast = Adw.Toast.new(message)
@@ -689,9 +697,6 @@ class MonetWindow(Adw.ApplicationWindow):
         self.apply_button.set_label("Applying…" if busy else "Apply")
 
     def _softer_engine_label(self, palette: Palette) -> str:
-        if palette.engine == "matugen":
-            version = self.matugen.version
-            return f"matugen {version}" if version else "matugen"
         return "built-in OKLCH engine"
 
     def _mode_text(self, mode: str) -> str:
@@ -723,31 +728,39 @@ class MonetWindow(Adw.ApplicationWindow):
 
         self.scheme_row.set_subtitle(SCHEME_DESCRIPTIONS.get(config.scheme, ""))
 
-        version = self.matugen.version if self.matugen_available else None
-        if config.engine == "matugen":
-            self.engine_row.set_subtitle(f"matugen {version}" if version else "Needs matugen")
-        else:
-            self.engine_row.set_subtitle("Built-in · works offline")
-
-        # Both engines implement contrast (builtin via calibrated
-        # per-role lightness shifts), so the row is always available.
         self.contrast_row.set_sensitive(True)
         self.contrast_row.set_subtitle("How much to increase contrast")
 
     def _on_mode_toggled(self, button: Gtk.ToggleButton, key: str) -> None:
-        if self._updating:
-            return
         if not button.get_active():
-            # Toggle groups should not allow an empty selection; recover if they do.
-            if not any(item.get_active() for item in self._mode_buttons.values()):
-                self._updating = True
-                button.set_active(True)
-                self._updating = False
+            # During a group change GTK deactivates the old button before
+            # activating the new one. Restore only if the group is still
+            # empty on the next main-loop iteration (e.g. the user clicked
+            # the already-selected button).
+            if not self._updating and not any(
+                item.get_active() for item in self._mode_buttons.values()
+            ):
+                GLib.idle_add(self._restore_mode_selection)
+            return
+        if self._updating:
             return
         if self.config.mode == key:
             return
         self.config.mode = key
         self._commit_config(preview_now=True)
+
+    def _restore_mode_selection(self) -> bool:
+        if self._closed:
+            return GLib.SOURCE_REMOVE
+        if any(item.get_active() for item in self._mode_buttons.values()):
+            return GLib.SOURCE_REMOVE
+        target = self.config.mode if self.config.mode in self._mode_buttons else "auto"
+        self._updating = True
+        try:
+            self._mode_buttons[target].set_active(True)
+        finally:
+            self._updating = False
+        return GLib.SOURCE_REMOVE
 
     def _on_scheme_changed(self, row: Adw.ComboRow, _pspec: Any) -> None:
         if self._updating:
@@ -760,18 +773,6 @@ class MonetWindow(Adw.ApplicationWindow):
             return
         self.config.scheme = scheme
         self._commit_config()
-
-    def _on_engine_changed(self, row: Adw.ComboRow, _pspec: Any) -> None:
-        if self._updating:
-            return
-        index = row.get_selected()
-        if index >= len(ENGINE_KEYS):
-            return
-        engine = ENGINE_KEYS[index]
-        if self.config.engine == engine:
-            return
-        self.config.engine = engine
-        self._commit_config(preview_now=True)
 
     def _on_accent_folders_changed(self, row: Adw.SwitchRow, _pspec: Any) -> None:
         if self._updating:
@@ -843,10 +844,6 @@ class MonetWindow(Adw.ApplicationWindow):
     def _start_preview(self) -> None:
         if self._closed:
             return
-        self._preview_token += 1
-        token = self._preview_token
-        self._preview_ready = False
-        signature = self._signature()
         config = copy.copy(self.config)
         config.validate()
         try:
@@ -854,6 +851,23 @@ class MonetWindow(Adw.ApplicationWindow):
             wallpaper = self.engine.wallpaper_for(config, mode)
         except Exception:  # noqa: BLE001
             mode, wallpaper = "light", None
+        signature = self._signature_of(config, wallpaper)
+        if (
+            self._preview_ready
+            and self.preview_palette is not None
+            and self._preview_signature == signature
+        ):
+            # The palette already holds both light and dark roles; only the
+            # displayed mode changed, so present it without re-extracting.
+            self._preview_token += 1
+            self.preview_spinner.stop()
+            self.preview_spinner.set_visible(False)
+            self.preview_mode = mode
+            self._present_preview(self.preview_palette, mode, self._preview_warnings)
+            return
+        self._preview_token += 1
+        token = self._preview_token
+        self._preview_ready = False
         self.warning_label.set_visible(False)
         self.preview_spinner.set_visible(True)
         self.preview_spinner.start()
@@ -886,6 +900,7 @@ class MonetWindow(Adw.ApplicationWindow):
         self._preview_signature = signature
         self._preview_ready = True
         self.preview_palette = palette
+        self._preview_warnings = list(warnings)
         self.preview_mode = mode
         self._present_preview(palette, mode, warnings)
         return GLib.SOURCE_REMOVE
@@ -1004,12 +1019,20 @@ class MonetWindow(Adw.ApplicationWindow):
         save_config(config)
 
         palette: Palette | None = None
-        mode: str | None = None
         warnings: list[str] = []
-        signature = self._signature_of(config)
+        try:
+            mode = resolve_mode(config)
+            wallpaper = self.engine.wallpaper_for(config, mode)
+        except Exception as error:  # noqa: BLE001
+            message = str(error) or type(error).__name__
+            self.warning_label.set_label(f"Could not build a palette: {message}")
+            self.warning_label.set_visible(True)
+            self._toast(f"Could not apply: {message}", timeout=5)
+            return
+        signature = self._signature_of(config, wallpaper)
         if self._preview_ready and self.preview_palette is not None and self._preview_signature == signature:
             palette = self.preview_palette
-            mode = self.preview_mode
+            warnings = list(self._preview_warnings)
         else:
             # Invalidate in-flight preview work and build synchronously so the
             # theme reflects exactly what is selected right now.
@@ -1020,8 +1043,6 @@ class MonetWindow(Adw.ApplicationWindow):
             self.preview_spinner.stop()
             self.preview_spinner.set_visible(False)
             try:
-                mode = resolve_mode(config)
-                wallpaper = self.engine.wallpaper_for(config, mode)
                 palette = self.engine.build_palette(
                     config, mode, wallpaper=wallpaper, warnings=warnings
                 )
@@ -1050,16 +1071,17 @@ class MonetWindow(Adw.ApplicationWindow):
             self._refresh_status_rows()
             return
 
-        if palette is not None and mode is not None:
+        if palette is not None:
             self._preview_signature = signature
             self._preview_ready = True
             self.preview_palette = palette
+            self._preview_warnings = list(warnings)
             self.preview_mode = mode
             self._present_preview(palette, mode, warnings)
 
         self._refresh_status_rows(reports=result.reports)
         if result.ok:
-            self._toast(f"Applied {palette.scheme_label if palette else 'theme'} · {mode or result.mode}")
+            self._toast(f"Applied {palette.scheme_label if palette else 'theme'} · {mode}")
             for report in result.reports:
                 icon_warning = next(
                     (w for w in (report.warnings or []) if "Login-screen icons" in w),
@@ -1199,7 +1221,7 @@ class MonetWindow(Adw.ApplicationWindow):
         about.set_developers(["Monet GNOME contributors"])
         about.add_acknowledgement_section(
             "Powered by",
-            ["matugen by InioX (GPL-2.0)", "GTK, libadwaita and GNOME"],
+            ["GTK, libadwaita and GNOME"],
         )
         about.present(self)
 
