@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Monet GNOME installer — installs the app, its icon/desktop entry, the
-# background daemon unit, and the pinned matugen binary into ~/.local.
+# Monet GNOME installer — installs the app, its icon/desktop entry and the
+# background daemon unit into ~/.local.
 # GNOME Shell theming uses the system Shell stylesheet and Monet's own small
 # per-user Shell extension (installed at apply time; standard User Themes is an
 # optional reload bridge); optional GDM login-screen theming installs its root
@@ -9,11 +9,7 @@ set -euo pipefail
 
 APP_ID="io.github.monetgnome.Monet"
 APP_NAME="Monet"
-MATUGEN_VERSION="4.2.0"
-MATUGEN_URL="${MONET_MATUGEN_URL:-https://github.com/InioX/matugen/releases/download/v${MATUGEN_VERSION}/matugen-${MATUGEN_VERSION}-x86_64.tar.gz}"
-MATUGEN_SHA256="${MONET_MATUGEN_SHA256:-a2e3b50e49ed6439999ba3c252ed04fabd98ee4e9d12e5e5dff2e66370569751}"
 
-WITH_MATUGEN=0
 WITH_SERVICE=1
 DO_APPLY=0
 
@@ -58,7 +54,6 @@ Installs ${APP_NAME} into your home directory:
   python package       ~/.local/share/monet-gnome/
   command              ~/.local/bin/monet-gnome
   desktop entry + icon + AppStream metadata
-  matugen ${MATUGEN_VERSION}        ~/.local/share/monet-gnome/bin/matugen (optional palette engine)
   systemd user service ~/.config/systemd/user/monet-gnome.service
 
 At apply time Monet themes GTK4/libadwaita, GTK3, Qt and Flatpak apps, syncs the
@@ -67,23 +62,17 @@ own per-user Shell extension (desktop and lock screen), and can optionally
 theme the GDM login screen (asks for administrator approval once).
 
 Options:
-  --with-matugen  Also download the optional matugen engine (built-in is the default).
-  --no-matugen    Do not download matugen (the default).
   --no-service    Install the systemd unit but do not enable/start it now.
   --apply         Generate a palette and apply the theme immediately.
   -h, --help      Show this help.
 
 Environment:
   XDG_DATA_HOME, XDG_CONFIG_HOME   Standard XDG overrides.
-  MONET_MATUGEN_URL / MONET_MATUGEN_SHA256
-                                   Override the matugen download (advanced).
 EOF
 }
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
-        --with-matugen) WITH_MATUGEN=1 ;;
-        --no-matugen) WITH_MATUGEN=0 ;;
         --no-service) WITH_SERVICE=0 ;;
         --apply) DO_APPLY=1 ;;
         -h|--help) usage; exit 0 ;;
@@ -142,16 +131,10 @@ fi
 
 DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
 CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
+STATE_HOME="${XDG_STATE_HOME:-$HOME/.local/state}"
+CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}"
 BIN_DIR="$HOME/.local/bin"   # matches ExecStart=%h/.local/bin/monet-gnome in the unit
 INSTALL_DIR="$DATA_HOME/monet-gnome"
-
-TMP_DIR=""
-cleanup() {
-    if [ -n "$TMP_DIR" ]; then
-        rm -rf "$TMP_DIR"
-    fi
-}
-trap cleanup EXIT
 
 # ---------------------------------------------------------------------------
 # Application files
@@ -186,71 +169,13 @@ fi
 
 echo "Installed $APP_NAME into $INSTALL_DIR"
 
-# ---------------------------------------------------------------------------
-# matugen (optional external palette engine)
-
-if [ "$WITH_MATUGEN" -eq 0 ]; then
-    echo "Built-in OKLCH engine is the default; pass --with-matugen to also install matugen."
-else
-    ARCH="$(uname -m)"
-    MATUGEN_TARGET="$INSTALL_DIR/bin/matugen"
-    if [ -x "$MATUGEN_TARGET" ] && "$MATUGEN_TARGET" --version 2>/dev/null | grep -F "$MATUGEN_VERSION" >/dev/null 2>&1; then
-        echo "matugen $MATUGEN_VERSION is already installed"
-    elif [ -z "${MONET_MATUGEN_URL:-}" ] && [ "$ARCH" != "x86_64" ] && [ "$ARCH" != "amd64" ]; then
-        echo "note: no pinned matugen build for architecture '$ARCH'; using the built-in OKLCH engine."
-        echo "      Install matugen manually or set MONET_MATUGEN_URL to enable it."
-    else
-        mkdir -p "$INSTALL_DIR/bin"
-        TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/monet-matugen.XXXXXX")"
-        ARCHIVE="$TMP_DIR/matugen.tar.gz"
-        echo "Downloading matugen $MATUGEN_VERSION…"
-        FETCHED=1
-        if command -v curl >/dev/null 2>&1; then
-            if curl -fsSL --retry 2 --connect-timeout 20 -o "$ARCHIVE" "$MATUGEN_URL"; then
-                FETCHED=0
-            fi
-        elif command -v wget >/dev/null 2>&1; then
-            if wget -q --timeout=30 -O "$ARCHIVE" "$MATUGEN_URL"; then
-                FETCHED=0
-            fi
-        fi
-        if [ "$FETCHED" -ne 0 ]; then
-            echo "warning: could not download matugen; continuing with the built-in OKLCH engine." >&2
-            echo "         Re-run install.sh later or install matugen manually to enable it." >&2
-        else
-            ACTUAL_SHA="$(sha256sum "$ARCHIVE" | awk '{print $1}')"
-            if [ "$ACTUAL_SHA" != "$MATUGEN_SHA256" ]; then
-                echo "error: matugen checksum mismatch — refusing to install it." >&2
-                echo "  expected: $MATUGEN_SHA256" >&2
-                echo "  actual:   $ACTUAL_SHA" >&2
-                rm -rf "$TMP_DIR"
-                TMP_DIR=""
-                exit 1
-            fi
-            mkdir -p "$TMP_DIR/extract"
-            if ! tar -xzf "$ARCHIVE" -C "$TMP_DIR/extract"; then
-                echo "error: could not extract the matugen archive." >&2
-                rm -rf "$TMP_DIR"
-                TMP_DIR=""
-                exit 1
-            fi
-            MATUGEN_BINARY="$(find "$TMP_DIR/extract" -type f -name matugen -perm -u+x | head -n 1 || true)"
-            if [ -z "$MATUGEN_BINARY" ]; then
-                MATUGEN_BINARY="$(find "$TMP_DIR/extract" -type f -name matugen | head -n 1 || true)"
-            fi
-            if [ -z "$MATUGEN_BINARY" ]; then
-                echo "error: no matugen binary found in the downloaded archive." >&2
-                rm -rf "$TMP_DIR"
-                TMP_DIR=""
-                exit 1
-            fi
-            install -m 755 "$MATUGEN_BINARY" "$MATUGEN_TARGET"
-            echo "Installed matugen $MATUGEN_VERSION to $MATUGEN_TARGET"
-        fi
-        rm -rf "$TMP_DIR"
-        TMP_DIR=""
-    fi
-fi
+# Remove artifacts left by older versions that bundled the optional matugen
+# engine. Only Monet-owned paths are touched; a system/user matugen is left
+# alone.
+rm -f "$INSTALL_DIR/bin/matugen"
+rmdir "$INSTALL_DIR/bin" 2>/dev/null || true
+rm -f "$STATE_HOME/monet-gnome/matugen.toml"
+rm -rf "$STATE_HOME/monet-gnome/matugen-xdg" "$CACHE_HOME/monet-gnome/matugen"
 
 # ---------------------------------------------------------------------------
 # User Themes extension (optional instant-reload bridge for Shell theming)
