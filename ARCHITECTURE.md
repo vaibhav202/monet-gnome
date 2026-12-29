@@ -25,8 +25,8 @@ and portable app formats (Ptyxis, Zed, VS Code, Firefox).
    a self-contained stdlib-only script with strict request validation
    (see *GDM trust boundary*).
 6. **Clean-room references.** Behaviour of reference projects
-   (gdm-settings, Pywalfox, matugen outputs) may be studied as black-box
-   mechanisms only — no copied code.
+   (gdm-settings, Pywalfox, reference Material You outputs) may be studied as
+   black-box mechanisms only — no copied code.
 
 ## Runtime components
 
@@ -41,11 +41,11 @@ and portable app formats (Ptyxis, Zed, VS Code, Firefox).
         │        └──────┬────────────────────────┘
         │               │
         │   ┌───────────▼────────────┐   ┌──────────────────────┐
-        │   │ Palette providers      │   │ ThemeDocument        │
+        │   │ Palette provider       │   │ ThemeDocument        │
         │   │  builtin (palette.py)  │──►│  light + dark roles, │
-        │   │  matugen (external,    │   │  ui/terminal/syntax  │
-        │   │   pinned download)     │   └──────────┬───────────┘
-        │   └────────────────────────┘              │
+        │   │  OKLCH generator       │   │  ui/terminal/syntax  │
+        │   └────────────────────────┘   └──────────┬───────────┘
+        │                                           │
         │                                           ▼
         │                              Backends (backends.py, ordered)
         │   gtk4 · gtk3 · ptyxis · zed · vscode · firefox · text-editor ·
@@ -70,15 +70,11 @@ and portable app formats (Ptyxis, Zed, VS Code, Firefox).
 
 1. **Seed**: from wallpaper color extraction (`extract.py`, k-means in
    OKLab, scaled to 80px) or a custom hex.
-2. **Provider** (built-in is the default; select matugen in settings):
-   - *Built-in* (`palette.py`): calibrated OKLCH generator; scheme
-     parameters, semantic tones and contrast coefficients tuned
-     black-box against reference outputs.
-   - *Matugen* (`matugen.py`, optional): external pinned binary
-     (v4.2.0, SHA-256 verified, installed only with
-     `install.sh --with-matugen`, never vendored); image-mode panics
-     fall back to seed-mode retry.
-3. **ThemeDocument**: normalizes either provider's roles into light +
+2. **Provider** (`palette.py`): built-in calibrated OKLCH generator;
+   scheme parameters, semantic tones and contrast coefficients tuned
+   black-box against reference outputs. Legacy configs that still carry
+   an engine field are read safely and ignore it.
+3. **ThemeDocument**: normalizes the palette roles into light +
    dark documents with `ui`, `terminal` and `syntax` token sets. App and
    scheme adapters in `ptyxis.py`, `zed.py`, `vscode.py`, `firefox.py`,
    `text_editor.py` and `kde_scheme.py` consume only this document.
@@ -148,7 +144,6 @@ Shell extension filesystem monitors rely on this.
 | Component | License | Handling |
 |---|---|---|
 | adw-gtk3 v6.5 (`data/themes/`) | LGPL-2.1 | Vendored, `LICENSE-adw-gtk3` kept alongside; installed per-user at apply |
-| matugen 4.2.0 | GPL-2.0 | External binary, pinned + SHA-256 verified download in `install.sh`; never vendored or linked |
 | Monet itself | MIT | — |
 
 ## Testing
@@ -158,8 +153,7 @@ Shell extension filesystem monitors rely on this.
 GSettings backend and deterministic wallpaper fixtures. Full suite:
 
 ```
-MONET_MATUGEN=~/.local/share/monet-gnome/bin/matugen \
-  python3 -m unittest discover -s tests -t .
+python3 -m unittest discover -s tests -t .
 ```
 
 Live iteration: `./install.sh` then `monet-gnome apply` (the running
