@@ -262,31 +262,30 @@ if [ -f "$USER_THEME_SCHEMA" ] || [ -d "$USER_THEME_EXT" ]; then
 else
     echo "note: GNOME Shell 'User Themes' extension not found (optional — Monet's own"
     echo "      extension covers desktop/lock theming; User Themes only reloads instantly)."
+    # Package names differ per distro (Fedora ships the extension on its own,
+    # Debian/Arch bundle it in gnome-shell-extensions), so only print the
+    # command — the installer never runs a package manager through pkexec.
     DISTRO_ID="$(. /etc/os-release 2>/dev/null; echo "${ID:-}")"
-    PKG_MANAGER=""
+    USER_THEME_CMD=""
     case "$DISTRO_ID" in
-        fedora|rhel|centos|nobara) PKG_MANAGER="dnf" ;;
-        ubuntu|debian|pop|linuxmint|elementary) PKG_MANAGER="apt-get" ;;
-        arch|manjaro|endeavouros) PKG_MANAGER="pacman" ;;
+        fedora|rhel|centos|nobara)
+            USER_THEME_CMD="sudo dnf install gnome-shell-extension-user-theme" ;;
+        ubuntu|debian|pop|linuxmint|elementary)
+            USER_THEME_CMD="sudo apt install gnome-shell-extensions" ;;
+        arch|manjaro|endeavouros)
+            USER_THEME_CMD="sudo pacman -S gnome-shell-extensions" ;;
     esac
-    if [ -z "$PKG_MANAGER" ]; then
-        if command -v dnf >/dev/null 2>&1; then PKG_MANAGER="dnf";
-        elif command -v apt-get >/dev/null 2>&1; then PKG_MANAGER="apt-get";
-        elif command -v pacman >/dev/null 2>&1; then PKG_MANAGER="pacman"; fi
+    if [ -z "$USER_THEME_CMD" ]; then
+        if command -v dnf >/dev/null 2>&1; then
+            USER_THEME_CMD="sudo dnf install gnome-shell-extension-user-theme"
+        elif command -v apt-get >/dev/null 2>&1; then
+            USER_THEME_CMD="sudo apt install gnome-shell-extensions"
+        elif command -v pacman >/dev/null 2>&1; then
+            USER_THEME_CMD="sudo pacman -S gnome-shell-extensions"
+        fi
     fi
-    if [ -n "$PKG_MANAGER" ] && command -v pkexec >/dev/null 2>&1 && { [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; }; then
-        echo "Installing gnome-shell-extensions via pkexec ($PKG_MANAGER; administrator approval may pop up)…"
-        if [ "$PKG_MANAGER" = "pacman" ]; then
-            INSTALL_ERROR="$(timeout 300 pkexec "$PKG_MANAGER" -S --noconfirm --needed gnome-shell-extensions 2>&1)" || true
-        else
-            INSTALL_ERROR="$(timeout 300 pkexec "$PKG_MANAGER" install -y gnome-shell-extensions 2>&1)" || true
-        fi
-        if [ -n "$INSTALL_ERROR" ]; then
-            echo "note: could not install gnome-shell-extensions via $PKG_MANAGER; install it manually later if you want instant in-session Shell theming."
-            echo "      $INSTALL_ERROR" | tail -n 1
-        fi
-    elif [ -n "$PKG_MANAGER" ]; then
-        echo "       Install it with: sudo $PKG_MANAGER install gnome-shell-extensions"
+    if [ -n "$USER_THEME_CMD" ]; then
+        echo "       Install it with: $USER_THEME_CMD"
     fi
 fi
 
