@@ -12,7 +12,6 @@ import contextlib
 import io
 import json
 import unittest
-from pathlib import Path
 from unittest import mock
 
 from tests.common import (
@@ -31,7 +30,6 @@ from monet_gnome.backends import (
 )
 from monet_gnome.config import Config, load_config, save_config, update_config
 from monet_gnome.engine import BACKGROUND_SCHEMA, Engine, resolve_mode
-from monet_gnome.matugen import MatugenEngine, MatugenError
 from monet_gnome.palette import SCHEME_KEYS
 from monet_gnome.state import State
 from monet_gnome.theme_document import ThemeDocument
@@ -41,24 +39,6 @@ QT_INFO = {
     "adwaita_plugins": [],
     "versions": ["Qt6"],
 }
-
-
-class _MissingMatugen:
-    available = False
-    version = None
-    binary = None
-
-
-class _FailingMatugen:
-    available = True
-    version = "test"
-    binary = Path("/nonexistent/matugen")
-
-    def generate(self, **_kwargs):
-        raise MatugenError("synthetic failure")
-
-    def source_colors(self, _wallpaper):
-        raise MatugenError("synthetic failure")
 
 
 class _E2EBase(unittest.TestCase):
@@ -394,7 +374,6 @@ class AllVariantsE2ETests(_E2EBase):
                 with self.subTest(scheme=scheme, mode=mode):
                     reset_environment()
                     config = Config(
-                        engine="builtin",
                         scheme=scheme,
                         mode=mode,
                         seed="#a2c630",
@@ -404,61 +383,41 @@ class AllVariantsE2ETests(_E2EBase):
                     self.assert_full_apply(result, config, mode, expected_engine="builtin")
                     self.assertEqual(result.palette.seed, "#a2c630")
 
-    def test_matugen_every_scheme_and_mode(self) -> None:
-        if not MatugenEngine().available:
-            self.skipTest("matugen binary is not available")
-        for scheme in SCHEME_KEYS:
-            for mode in ("light", "dark"):
-                with self.subTest(scheme=scheme, mode=mode):
-                    reset_environment()
-                    config = Config(
-                        engine="matugen",
-                        scheme=scheme,
-                        mode=mode,
-                        seed="#3584e4",
-                        apply_flatpak=False,
-                    )
-                    result = Engine().apply(config=config, save=True)
-                    self.assert_full_apply(result, config, mode, expected_engine="matugen")
-                    self.assertEqual(result.palette.seed, "#3584e4")
-
-    def test_default_engine_is_builtin_and_matugen_is_strict(self) -> None:
+    def test_builtin_engine_always_used(self) -> None:
         config = Config(
             scheme="expressive", mode="light", seed="#3584e4", apply_flatpak=False
         )
-        self.assertEqual(config.engine, "builtin")
         result = Engine().apply(config=config, save=True)
         self.assertTrue(result.ok)
         self.assertEqual(result.palette.engine, "builtin")
 
-        with mock.patch("monet_gnome.engine._get_matugen", return_value=_MissingMatugen()):
-            reset_environment()
-            # Built-in (default) never consults matugen.
-            result = Engine().apply(config=config, save=True)
-            self.assertTrue(result.ok)
-            self.assertEqual(result.palette.engine, "builtin")
-            strict = Engine().apply(
-                config=Config(engine="matugen", seed="#3584e4", mode="light"), dry_run=True
-            )
-            self.assertFalse(strict.ok)
-            self.assertIn("matugen is not installed", strict.error)
-
-        with mock.patch("monet_gnome.engine._get_matugen", return_value=_FailingMatugen()):
-            reset_environment()
-            result = Engine().apply(config=config, save=True)
-            self.assertTrue(result.ok)
-            self.assertEqual(result.palette.engine, "builtin")
-            strict = Engine().apply(
-                config=Config(engine="matugen", seed="#3584e4", mode="light"), dry_run=True
-            )
-            self.assertFalse(strict.ok)
-            self.assertIn("matugen failed", strict.error)
+        # A config saved by an older release that selected matugen still loads
+        # and falls back safely to the built-in engine.
+        reset_environment()
+        paths.CONFIG_FILE.write_text(
+            json.dumps(
+                {
+                    "engine": "matugen",
+                    "scheme": "expressive",
+                    "mode": "light",
+                    "seed": "#3584e4",
+                    "apply_flatpak": False,
+                }
+            ),
+            encoding="utf-8",
+        )
+        legacy = load_config()
+        self.assertFalse(hasattr(legacy, "engine"))
+        result = Engine().apply(config=legacy, save=True)
+        self.assertTrue(result.ok)
+        self.assertEqual(result.palette.engine, "builtin")
+        self.assertNotIn("engine", json.loads(paths.CONFIG_FILE.read_text(encoding="utf-8")))
 
     def test_mode_options_follow_or_update_system_scheme(self) -> None:
         # Auto follows the system preference without rewriting it.
         reset_environment()
         gsettings.set_string(backends.GTK_SCHEMA, "color-scheme", "prefer-dark")
-        auto = Config(engine="builtin", seed="#3584e4", mode="auto", apply_flatpak=False)
+        auto = Config(seed="#3584e4", mode="auto", apply_flatpak=False)
         self.assertEqual(resolve_mode(auto), "dark")
         result = Engine().apply(config=auto, save=True)
         self.assert_full_apply(
@@ -470,14 +429,14 @@ class AllVariantsE2ETests(_E2EBase):
         self.assertEqual(gsettings.get_string(backends.GTK_SCHEMA, "color-scheme"), "prefer-dark")
 
         reset_environment()
-        auto = Config(engine="builtin", seed="#3584e4", mode="auto", apply_flatpak=False)
+        auto = Config(seed="#3584e4", mode="auto", apply_flatpak=False)
         result = Engine().apply(config=auto, save=True)
         self.assert_full_apply(result, auto, "light", expected_engine="builtin")
 
         # Explicit light overrides a dark system preference but remembers it.
         reset_environment()
         gsettings.set_string(backends.GTK_SCHEMA, "color-scheme", "prefer-dark")
-        light = Config(engine="builtin", seed="#3584e4", mode="light", apply_flatpak=False)
+        light = Config(seed="#3584e4", mode="light", apply_flatpak=False)
         result = Engine().apply(config=light, save=True)
         self.assert_full_apply(
             result,
@@ -493,7 +452,7 @@ class AllVariantsE2ETests(_E2EBase):
 
         # Explicit dark overrides a light system preference and restores it.
         reset_environment()
-        dark = Config(engine="builtin", seed="#3584e4", mode="dark", apply_flatpak=False)
+        dark = Config(seed="#3584e4", mode="dark", apply_flatpak=False)
         result = Engine().apply(config=dark, save=True)
         self.assert_full_apply(result, dark, "dark", expected_engine="builtin")
         self.assertEqual(gsettings.get_string(backends.GTK_SCHEMA, "color-scheme"), "prefer-dark")
@@ -504,7 +463,6 @@ class AllVariantsE2ETests(_E2EBase):
         # Custom seed ignores source index and wallpaper colors.
         reset_environment()
         config = Config(
-            engine="builtin",
             scheme="tonal-spot",
             mode="dark",
             seed="#E62D42",
@@ -520,8 +478,7 @@ class AllVariantsE2ETests(_E2EBase):
 
         # Wallpaper seed with every extracted source index, plus clamping.
         reset_environment()
-        config = Config(
-            engine="builtin", scheme="tonal-spot", mode="light", seed="auto", apply_flatpak=False
+        config = Config(scheme="tonal-spot", mode="light", seed="auto", apply_flatpak=False
         )
         reference = Engine().build_palette(config, "light")
         self.assertGreaterEqual(len(reference.source_colors), 2)
@@ -529,7 +486,6 @@ class AllVariantsE2ETests(_E2EBase):
             with self.subTest(source_index=index):
                 reset_environment()
                 config = Config(
-                    engine="builtin",
                     scheme="expressive",
                     mode="light",
                     seed="auto",
@@ -544,7 +500,6 @@ class AllVariantsE2ETests(_E2EBase):
 
         reset_environment()
         clamped = Config(
-            engine="builtin",
             scheme="tonal-spot",
             mode="light",
             seed="auto",
@@ -560,14 +515,12 @@ class AllVariantsE2ETests(_E2EBase):
         # Explicit wallpaper path overrides GNOME's current wallpaper.
         reset_environment()
         default_result = Engine().apply(
-            config=Config(
-                engine="builtin", scheme="tonal-spot", mode="light", seed="auto",
+            config=Config(scheme="tonal-spot", mode="light", seed="auto",
                 apply_flatpak=False,
             ),
             dry_run=True,
         )
         alt_config = Config(
-            engine="builtin",
             scheme="tonal-spot",
             mode="light",
             seed="auto",
@@ -589,19 +542,8 @@ class AllVariantsE2ETests(_E2EBase):
 
     def test_contrast_option(self) -> None:
         self.assertEqual(Config(contrast=0.25).validate().contrast, 0.25)
-        matugen = MatugenEngine()
-        if not matugen.available:
-            self.skipTest("matugen binary is not available")
-        palettes = [
-            matugen.generate(seed="#3584e4", scheme="tonal-spot", mode="dark", contrast=value)
-            for value in (-0.4, 0.0, 0.4)
-        ]
-        self.assertNotEqual(palettes[0].dark, palettes[1].dark)
-        self.assertNotEqual(palettes[1].dark, palettes[2].dark)
-
         reset_environment()
         config = Config(
-            engine="matugen",
             scheme="tonal-spot",
             mode="dark",
             seed="#3584e4",
@@ -609,14 +551,13 @@ class AllVariantsE2ETests(_E2EBase):
             apply_flatpak=False,
         )
         result = Engine().apply(config=config, save=True)
-        self.assert_full_apply(result, config, "dark", expected_engine="matugen")
+        self.assert_full_apply(result, config, "dark", expected_engine="builtin")
         self.assertEqual(load_config().contrast, 0.3)
         self.assertIn(result.palette.dark["primary"], gtk_css.GTK4_CSS.read_text(encoding="utf-8"))
         self.assertIn(result.palette.dark["primary"], shell_theme.css_path().read_text(encoding="utf-8"))
 
     def test_modern_gtk3_toggle(self) -> None:
         config = Config(
-            engine="builtin",
             scheme="tonal-spot",
             mode="dark",
             seed="#3584e4",
@@ -666,7 +607,6 @@ class OptionsE2ETests(_E2EBase):
 
     def _base_config(self, **overrides) -> Config:
         values = dict(
-            engine="builtin",
             scheme="expressive",
             mode="dark",
             seed="#ff5500",
@@ -1043,7 +983,6 @@ class OptionsE2ETests(_E2EBase):
         reset_environment()
         save_config(
             Config(
-                engine="builtin",
                 scheme="tonal-spot",
                 mode="auto",
                 seed="#3584e4",
@@ -1070,7 +1009,6 @@ class OptionsE2ETests(_E2EBase):
         reset_environment()
         save_config(
             Config(
-                engine="builtin",
                 scheme="tonal-spot",
                 mode="light",
                 seed="auto",
@@ -1125,7 +1063,6 @@ class OptionsE2ETests(_E2EBase):
 
         code, out, err = invoke(
             "apply",
-            "--engine", "builtin",
             "--scheme", "fruit-salad",
             "--mode", "dark",
             "--seed", "#e62d42",
@@ -1158,7 +1095,6 @@ class OptionsE2ETests(_E2EBase):
         saved = load_config()
         self.assertEqual(saved.scheme, "fruit-salad")
         self.assertEqual(saved.mode, "dark")
-        self.assertEqual(saved.engine, "builtin")
         self.assertEqual(saved.seed, "#e62d42")
         self.assertEqual(saved.source_index, 4)
         self.assertAlmostEqual(saved.contrast, 0.15)
