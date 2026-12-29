@@ -86,9 +86,9 @@ class PreviewTests(unittest.TestCase):
         self.assertEqual(preview.describe_active({}), "Not applied yet")
         self.assertIn("Reset", preview.describe_active({"reset": True, "timestamp": "now"}))
         text = preview.describe_active(
-            {"scheme_label": "Expressive", "mode": "dark", "seed": "#ff5500", "engine": "matugen", "ok": True}
+            {"scheme_label": "Expressive", "mode": "dark", "seed": "#ff5500", "engine": "builtin", "ok": True}
         )
-        self.assertEqual(text, "Expressive · dark · seed #ff5500 · matugen")
+        self.assertEqual(text, "Expressive · dark · seed #ff5500 · builtin")
 
 
 class GtkCssParseTests(unittest.TestCase):
