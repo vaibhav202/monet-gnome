@@ -167,5 +167,5 @@ app/daemon use the installed copy under `~/.local/share/monet-gnome`).
 
 ## Known limitations / open decisions
 
-Tracked in [`MILESTONES.md`](MILESTONES.md) — open questions, backlog and
+Tracked locally in `MILESTONES.md` (not in git) — open questions, backlog and
 the status of the current batch live there.
