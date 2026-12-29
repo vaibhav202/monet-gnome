@@ -14,7 +14,6 @@ from typing import Any
 from . import backends, colors, extract, gsettings
 from .config import Config, load_config, save_config
 from .engine import INTERFACE_SCHEMA, Engine, gnome_wallpaper, resolve_mode
-from .matugen import MatugenEngine
 from .palette import SCHEMES, SCHEME_KEYS, Palette
 from .paths import APP_NAME, VERSION
 from .watcher import log, run_daemon
@@ -107,7 +106,6 @@ def cmd_apply(args: argparse.Namespace) -> int:
     simple = {
         "scheme": args.scheme,
         "mode": args.mode,
-        "engine": args.engine,
         "seed": args.seed,
     }
     for key, value in simple.items():
@@ -265,17 +263,10 @@ def _human_status(status: dict[str, Any]) -> None:
     wallpaper = status["wallpaper"]
     print(f"  wallpaper:    {wallpaper['current'] or 'not found'}")
 
-    matugen = status["matugen"]
-    print("\nEngine")
-    if matugen["available"]:
-        print(f"  matugen {matugen['version']} at {matugen['binary']}")
-    else:
-        print("  matugen not installed (built-in OKLCH engine will be used)")
-
     config = status["config"]
     print("\nSettings")
     print(
-        f"  mode={config['mode']} scheme={config['scheme']} engine={config['engine']} "
+        f"  mode={config['mode']} scheme={config['scheme']} "
         f"seed={config['seed']} source_index={config['source_index']} contrast={config['contrast']}"
     )
     enabled = [
@@ -361,11 +352,9 @@ def cmd_preview(args: argparse.Namespace) -> int:
         palette = engine.build_palette(
             config,
             mode,
-            engine=args.engine,
             seed=args.seed,
             scheme=args.scheme,
             source_index=args.source_index,
-            strict_engine=args.engine == "matugen",
             warnings=warnings,
         )
     except Exception as error:  # noqa: BLE001
@@ -426,15 +415,6 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         checks.append(("GTK3 runtime", bool(gtk3), gtk3 or "libgtk-3 not found"))
     except Exception as error:  # noqa: BLE001
         checks.append(("GTK3 runtime", False, str(error)))
-
-    matugen = MatugenEngine()
-    checks.append(
-        (
-            "matugen",
-            matugen.available,
-            f"{matugen.version} at {matugen.binary}" if matugen.available else "not installed (built-in fallback is used)",
-        )
-    )
 
     checks.append(
         (
@@ -563,10 +543,9 @@ def build_parser() -> argparse.ArgumentParser:
     apply_parser.add_argument("--dry-run", action="store_true", help="preview without changing files or settings")
     apply_parser.add_argument("--scheme", choices=SCHEME_KEYS, help="Material scheme variant")
     apply_parser.add_argument("--mode", choices=("auto", "light", "dark"))
-    apply_parser.add_argument("--engine", choices=("builtin", "matugen"))
     apply_parser.add_argument("--seed", help="custom seed color (#rrggbb) or 'auto' to use the wallpaper")
     apply_parser.add_argument("--source-index", type=int, help="which extracted wallpaper color to use (0-7)")
-    apply_parser.add_argument("--contrast", type=float, help="matugen contrast adjustment (-1.0 to 1.0)")
+    apply_parser.add_argument("--contrast", type=float, help="palette contrast adjustment (-1.0 to 1.0)")
     apply_parser.add_argument("--wallpaper", help="wallpaper image path, or 'auto' for GNOME's wallpaper")
     for attribute, label in (
         ("apply_gtk4", "GTK4 / libadwaita"),
@@ -616,7 +595,6 @@ def build_parser() -> argparse.ArgumentParser:
     preview_parser.add_argument("--seed", help="seed color (#rrggbb) or 'auto'")
     preview_parser.add_argument("--scheme", choices=SCHEME_KEYS)
     preview_parser.add_argument("--mode", choices=("light", "dark"))
-    preview_parser.add_argument("--engine", choices=("builtin", "matugen"))
     preview_parser.add_argument("--source-index", type=int)
     preview_parser.add_argument("--json", action="store_true")
     preview_parser.set_defaults(func=cmd_preview)
