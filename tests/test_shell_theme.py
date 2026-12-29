@@ -574,24 +574,30 @@ class ShellThemeRenderTests(unittest.TestCase):
         )
 
         # Scrollbars and the shutter button remain visible in both modes.
+        # GNOME 50 renamed the handle selector; older themes use StButton#vhandle.
+        handle = (
+            "StScrollBar > .vhandle"
+            if "StScrollBar > .vhandle" in light_css
+            else "StScrollBar StButton#vhandle"
+        )
         self.assertEqual(
-            _declaration(light_css, "StScrollBar StButton#vhandle", "background-color"),
+            _declaration(light_css, handle, "background-color"),
             light["surface_container_highest"],
         )
         self.assertEqual(
-            _declaration(light_css, "StScrollBar StButton#vhandle:hover", "background-color"),
+            _declaration(light_css, f"{handle}:hover", "background-color"),
             light["outline"],
         )
         self.assertEqual(
-            _declaration(light_css, "StScrollBar StButton#vhandle:active", "background-color"),
+            _declaration(light_css, f"{handle}:active", "background-color"),
             light["outline_variant"],
         )
         self.assertEqual(
-            _declaration(dark_css, "StScrollBar StButton#vhandle", "background-color"),
+            _declaration(dark_css, handle, "background-color"),
             dark["outline"],
         )
         self.assertEqual(
-            _declaration(dark_css, "StScrollBar StButton#vhandle:hover", "background-color"),
+            _declaration(dark_css, f"{handle}:hover", "background-color"),
             dark["on_surface_variant"],
         )
         self.assertEqual(
