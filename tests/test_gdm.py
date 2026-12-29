@@ -795,7 +795,8 @@ class GdmBackendTests(unittest.TestCase):
     def test_unsupported_or_missing_wallpaper_warns_but_still_applies(self) -> None:
         state = State()
         unsupported = Path(tempfile.mkdtemp(prefix="monet-gdm-wp-")) / "wall.svg"
-        unsupported.write_text("<svg/>", encoding="utf-8")
+        # Must be undecodable: newer GdkPixbuf loaders render an empty <svg/>.
+        unsupported.write_text("not an image", encoding="utf-8")
         self.addCleanup(lambda: shutil.rmtree(unsupported.parent, ignore_errors=True))
         seen: dict = {}
 
