@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from tests.common import TEST_ROOT, reset_environment
 from monet_gnome import paths, shell_extension
@@ -16,6 +18,27 @@ from monet_gnome import paths, shell_extension
 class ShellExtensionTests(unittest.TestCase):
     def setUp(self) -> None:
         reset_environment()
+
+    def _is_running_with(self, info: dict | None) -> bool:
+        """Ask is_running() against a fake Shell (``None`` means no Shell)."""
+        from gi.repository import Gio, GLib
+
+        bus = mock.Mock()
+        if info is None:
+            bus.call_sync.side_effect = GLib.Error("no such name")
+        else:
+            packed = {key: GLib.Variant("d", value) for key, value in info.items()}
+            bus.call_sync.return_value = GLib.Variant("(a{sv})", (packed,))
+        with mock.patch.dict(
+            os.environ, {"DBUS_SESSION_BUS_ADDRESS": "unix:path=/nonexistent"}
+        ), mock.patch.object(Gio, "bus_get_sync", return_value=bus):
+            return shell_extension.is_running()
+
+    def test_is_running_only_when_the_shell_reports_active(self) -> None:
+        self.assertTrue(self._is_running_with({"state": 1.0}))
+        self.assertFalse(self._is_running_with({"state": 6.0}))  # initialized
+        self.assertFalse(self._is_running_with({}))  # unknown to this Shell
+        self.assertFalse(self._is_running_with(None))
 
     def test_metadata_declares_user_and_lock_screen_modes(self) -> None:
         metadata = shell_extension.metadata()
