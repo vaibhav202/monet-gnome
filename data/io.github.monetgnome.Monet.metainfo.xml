@@ -14,7 +14,7 @@
     <ul>
       <li>Live light and dark previews with copyable color swatches</li>
       <li>Ten Material schemes, custom seeds and wallpaper source colors</li>
-      <li>Built-in OKLCH palette engine by default; optional matugen engine</li>
+      <li>Built-in OKLCH palette engine</li>
       <li>Portable app theming from the same palette: Ptyxis ANSI palettes,
           Zed and VS Code theme families, and Firefox userChrome/new-tab CSS</li>
       <li>GNOME Shell user theme generated from the installed Shell stylesheet,
