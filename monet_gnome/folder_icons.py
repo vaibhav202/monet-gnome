@@ -22,6 +22,8 @@ third-party themes keep their own artwork untouched.
 from __future__ import annotations
 
 import fcntl
+import hashlib
+import json
 import os
 import re
 import shutil
@@ -38,6 +40,8 @@ SCHEMA = "org.gnome.desktop.interface"
 KEY = "icon-theme"
 STATE_KEY = "accent-folders.icon-theme"
 INDEX_NAME = "index.theme"
+CACHE_MARKER = ".monet-set.json"
+KEEP_CACHE_SETS = 4
 DEFAULT_ICON_THEME = "Adwaita"
 # Accent folders and legacy action fallbacks only apply on the default GNOME
 # icon theme.  Third-party themes (Papirus etc.) keep their own artwork.
@@ -455,6 +459,161 @@ def _default_icon_colors() -> tuple[str, str]:
     return "#1d1d1d", "#fafafa"
 
 
+def _set_signature(
+    adwaita: Path, accent_hex: str, foreground_hex: str, background_hex: str
+) -> str:
+    """Content-address the generated artwork: colors + installed Adwaita."""
+    index = adwaita / INDEX_NAME
+    try:
+        info = index.stat()
+        source = f"{info.st_mtime_ns}:{info.st_size}"
+    except OSError:
+        source = "unknown"
+    digest = hashlib.sha1(
+        f"{accent_hex}|{foreground_hex}|{background_hex}|{source}".encode("utf-8")
+    ).hexdigest()[:16]
+    return digest
+
+
+def _cache_set_dir(signature: str) -> Path:
+    return paths.CACHE_DIR / "icon-sets" / signature
+
+
+def _generate_cached_set(
+    adwaita: Path,
+    cache: Path,
+    accent_hex: str,
+    foreground_hex: str,
+    background_hex: str,
+) -> None:
+    """Encode one full icon set into *cache* (once per signature)."""
+    generated: set[Path] = set()
+    for subdir, filename in _SOURCES:
+        source = adwaita / subdir / filename
+        if not source.is_file():
+            continue
+        destination = cache / subdir / filename
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        if filename.endswith(".svg"):
+            content = recolor_svg(
+                source.read_text(encoding="utf-8", errors="ignore"), accent_hex
+            )
+            atomic_write(destination, content, mode=0o644)
+        elif filename.endswith(".png"):
+            tinted = _recolor_png(source.read_bytes(), accent_hex)
+            if tinted is None:
+                continue
+            atomic_write(destination, tinted, mode=0o644)
+        else:
+            continue
+        generated.add(destination)
+
+    for name, source in sorted(legacy_icon_sources(adwaita).items()):
+        try:
+            source_text = source.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        destination = cache / "scalable" / "actions" / f"{name}.svg"
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write(
+            destination,
+            recolor_symbolic_svg(source_text, foreground_hex, background_hex),
+            mode=0o644,
+        )
+        generated.add(destination)
+
+    # Marker last: its presence means the set is complete, so a generation
+    # interrupted mid-way is simply rebuilt on the next apply.
+    atomic_write(
+        cache / CACHE_MARKER,
+        json.dumps(
+            {
+                "accent": accent_hex,
+                "foreground": foreground_hex,
+                "background": background_hex,
+            },
+            sort_keys=True,
+        ),
+        mode=0o644,
+    )
+    # Drop leftovers from an interrupted earlier generation.
+    for existing in cache.rglob("*"):
+        if (
+            existing.is_file()
+            and existing.name != CACHE_MARKER
+            and existing not in generated
+        ):
+            existing.unlink()
+
+
+def _ensure_cached_set(
+    adwaita: Path, signature: str, accent_hex: str, foreground_hex: str, background_hex: str
+) -> Path:
+    cache = _cache_set_dir(signature)
+    if (cache / CACHE_MARKER).is_file():
+        return cache
+    cache.mkdir(parents=True, exist_ok=True)
+    _generate_cached_set(adwaita, cache, accent_hex, foreground_hex, background_hex)
+    _prune_old_cache_sets()
+    return cache
+
+
+def _prune_old_cache_sets(keep: int = KEEP_CACHE_SETS) -> None:
+    root = paths.CACHE_DIR / "icon-sets"
+    try:
+        sets = [entry for entry in root.iterdir() if entry.is_dir()]
+    except OSError:
+        return
+    for stale in sorted(sets, key=lambda entry: entry.stat().st_mtime)[:-keep]:
+        shutil.rmtree(stale, ignore_errors=True)
+
+
+def _cached_relative_paths(cache: Path) -> list[Path]:
+    return sorted(
+        entry.relative_to(cache)
+        for entry in cache.rglob("*")
+        if entry.is_file() and entry.name != CACHE_MARKER
+    )
+
+
+def _link_or_copy(source: Path, destination: Path) -> None:
+    """Populate *destination* from the cache without re-encoding artwork."""
+    if destination.is_file():
+        try:
+            if destination.samefile(source):
+                return
+        except OSError:
+            pass
+    temporary = destination.parent / f".{destination.name}.link"
+    try:
+        os.link(source, temporary)
+    except OSError:
+        atomic_write(destination, source.read_bytes(), mode=0o644)
+        return
+    try:
+        os.replace(temporary, destination)
+    except OSError:
+        atomic_write(destination, source.read_bytes(), mode=0o644)
+        try:
+            temporary.unlink()
+        except OSError:
+            pass
+
+
+def _link_cached_set(cache: Path, target: Path) -> list[str]:
+    """Hardlink the cached set into *target*; returns the used subdirectories."""
+    installed_dirs: list[str] = []
+    for relative in _cached_relative_paths(cache):
+        destination = target / relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        _link_or_copy(cache / relative, destination)
+        if relative.parent != Path("."):
+            subdir = str(relative.parent)
+            if subdir not in installed_dirs:
+                installed_dirs.append(subdir)
+    return installed_dirs
+
+
 def apply_theme(
     state: State,
     accent_hex: str,
@@ -514,49 +673,20 @@ def apply_theme(
         state.backup_file(index_path())
         target = theme_dir()
         target.mkdir(parents=True, exist_ok=True)
-        generated: set[Path] = set()
-        installed_dirs: list[str] = []
-        for subdir, filename in _SOURCES:
-            source = adwaita / subdir / filename
-            if not source.is_file():
-                continue
-            destination = target / subdir / filename
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            if filename.endswith(".svg"):
-                content = recolor_svg(
-                    source.read_text(encoding="utf-8", errors="ignore"), accent_hex
-                )
-                atomic_write(destination, content, mode=0o644)
-            elif filename.endswith(".png"):
-                tinted = _recolor_png(source.read_bytes(), accent_hex)
-                if tinted is None:
-                    continue
-                atomic_write(destination, tinted, mode=0o644)
-            else:
-                continue
-            generated.add(destination)
-            if subdir not in installed_dirs:
-                installed_dirs.append(subdir)
-
-        legacy_sources = legacy_icon_sources(adwaita)
-        for name, source in sorted(legacy_sources.items()):
-            try:
-                source_text = source.read_text(encoding="utf-8", errors="ignore")
-            except OSError:
-                continue
-            subdir = "scalable/actions"
-            destination = target / subdir / f"{name}.svg"
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            atomic_write(
-                destination,
-                recolor_symbolic_svg(source_text, foreground_hex, background_hex),
-                mode=0o644,
-            )
-            generated.add(destination)
-            if subdir not in installed_dirs:
-                installed_dirs.append(subdir)
+        # The artwork only depends on the palette colors and the installed
+        # Adwaita, so each distinct combination is encoded once into a
+        # content-addressed cache and linked into the theme directory.  A
+        # light/dark toggle then re-links instead of re-encoding ~600 files
+        # (every atomic write fsyncs), which used to stall the session right
+        # after GNOME switched modes.
+        signature = _set_signature(adwaita, accent_hex, foreground_hex, background_hex)
+        cache = _ensure_cached_set(
+            adwaita, signature, accent_hex, foreground_hex, background_hex
+        )
+        installed_dirs = _link_cached_set(cache, target)
 
         # Prune overrides that a newer Adwaita no longer ships.
+        generated = {target / relative for relative in _cached_relative_paths(cache)}
         for existing in target.rglob("*"):
             if existing.is_file() and existing != index_path() and existing not in generated:
                 existing.unlink()
