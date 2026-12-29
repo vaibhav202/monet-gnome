@@ -19,3 +19,6 @@ dist/
 
 # Local test screenshots (maintainer's distro testing notes)
 issue-screenshots/
+
+# Private milestone tracker — kept local only, never published
+MILESTONES.md
