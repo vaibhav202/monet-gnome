@@ -219,6 +219,37 @@ class BuiltinPaletteTests(unittest.TestCase):
         self.assertEqual(source_colors_from_clusters(clusters, limit=2), ["#111111", "#222222"])
 
 
+class ExtractClusterTests(unittest.TestCase):
+    """Wallpaper cluster ranking: vivid patches must beat large grey areas."""
+
+    def test_grey_background_does_not_outrank_vivid_patches(self) -> None:
+        from tests.common import TEST_ROOT, write_wallpaper
+
+        from monet_gnome import extract
+
+        path = TEST_ROOT / "grey-vivid.png"
+        # A dark near-grey fills ~98% of the image; a small vivid band holds
+        # the rest.  The old ranking let the grey area win the seed.
+        write_wallpaper(path, [(90, 90, 95)] * 47 + [(214, 40, 57)])
+        clusters = extract.extract_clusters(str(path))
+        self.assertTrue(clusters)
+        self.assertGreaterEqual(
+            clusters[0]["chroma"], extract.MIN_SEED_CHROMA, clusters[0]
+        )
+
+    def test_grey_only_wallpaper_still_seeds(self) -> None:
+        from tests.common import TEST_ROOT, write_wallpaper
+
+        from monet_gnome import extract
+
+        path = TEST_ROOT / "grey-only.png"
+        write_wallpaper(path, [(128, 128, 128)])
+        clusters = extract.extract_clusters(str(path))
+        self.assertTrue(clusters)
+        source = extract.extract_source_colors(str(path), limit=2)
+        self.assertTrue(source)
+
+
 class NormalizeMatugenTests(unittest.TestCase):
     def _data(self) -> dict:
         colors_data = {
