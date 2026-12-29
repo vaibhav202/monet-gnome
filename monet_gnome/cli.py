@@ -171,6 +171,11 @@ def cmd_reset(args: argparse.Namespace) -> int:
             print(f"  [{_status_icon(report.status)}] {report.title}: {report.detail}")
             for warning in report.warnings:
                 print(f"       warning: {warning}")
+        if not args.dry_run and not load_config().auto_apply:
+            print(
+                "  note: automatic re-theming is now off so the daemon cannot\n"
+                "        undo this reset; re-enable with: monet-gnome set auto_apply=true"
+            )
     return 0 if result.ok else 1
 
 
