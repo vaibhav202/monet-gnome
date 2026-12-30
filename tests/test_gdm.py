@@ -1123,19 +1123,64 @@ class GdmBackendTests(unittest.TestCase):
         wait_mock.assert_called_once_with(request_seen["id"])
         helper_mock.assert_not_called()
 
-    def test_apply_helper_command_uses_pkexec_for_non_root(self) -> None:
+    def test_apply_helper_command_never_pkexecs_user_writable_code(self) -> None:
+        # Running `pkexec python ~/.local/share/.../gdm_helper.py` let any
+        # process owned by the user swap the script between approval and
+        # execution, gaining root.  pkexec may only run the root-owned helper.
+        trusted = Path(gdm_helper.HELPER_PATH)
         with mock.patch.object(backends.os, "geteuid", return_value=1000), \
-                mock.patch.object(backends.shutil, "which", return_value="/usr/bin/pkexec"):
+                mock.patch.object(backends.shutil, "which", return_value="/usr/bin/pkexec"), \
+                mock.patch.object(backends, "_trusted_helper_path", return_value=trusted):
             command = backends._gdm_helper_command()
-        self.assertEqual(command[0], "/usr/bin/pkexec")
-        self.assertTrue(command[1].endswith("python3") or "python" in Path(command[1]).name)
-        self.assertTrue(command[2].endswith("gdm_helper.py"))
+        self.assertEqual(command, ["/usr/bin/pkexec", str(trusted)])
+
+        with mock.patch.object(backends.os, "geteuid", return_value=1000), \
+                mock.patch.object(backends.shutil, "which", return_value="/usr/bin/pkexec"), \
+                mock.patch.object(backends, "_trusted_helper_path", return_value=None):
+            self.assertIsNone(backends._gdm_helper_command())
         with mock.patch.object(backends.os, "geteuid", return_value=0):
             command = backends._gdm_helper_command()
         self.assertNotIn("pkexec", command)
         with mock.patch.object(backends.os, "geteuid", return_value=1000), \
                 mock.patch.object(backends.shutil, "which", return_value=None):
             self.assertIsNone(backends._gdm_helper_command())
+
+    def test_trusted_helper_path_rejects_user_writable_locations(self) -> None:
+        def fake_stat(info):
+            return mock.Mock(st_uid=info[0], st_mode=info[1])
+
+        root_dir = (0, stat.S_IFDIR | 0o755)
+        user_dir = (1000, stat.S_IFDIR | 0o755)
+        root_file = (0, stat.S_IFREG | 0o755)
+        user_file = (1000, stat.S_IFREG | 0o755)
+        group_writable = (0, stat.S_IFREG | 0o775)
+        path = Path(gdm_helper.HELPER_PATH)
+
+        def under_usr(p: Path) -> bool:
+            return p == Path("/usr") or Path("/usr") in p.parents
+
+        with mock.patch.object(
+            backends, "_stat_path",
+            side_effect=lambda p: fake_stat(
+                root_file if p == path else (root_dir if under_usr(p) else user_dir)
+            ),
+        ):
+            self.assertEqual(backends._trusted_helper_path(), path)
+
+        # A user-owned helper, a group-writable helper, or one inside a
+        # user-writable directory is rejected.
+        for file_info, dir_info in (
+            (user_file, root_dir),
+            (group_writable, root_dir),
+            (root_file, user_dir),
+        ):
+            with mock.patch.object(
+                backends, "_stat_path",
+                side_effect=lambda p, fi=file_info, di=dir_info: fake_stat(
+                    fi if p == path else (di if p == path.parent else (root_dir if under_usr(p) else di))
+                ),
+            ), mock.patch.object(backends.os, "geteuid", return_value=1000):
+                self.assertIsNone(backends._trusted_helper_path())
 
 
 class GdmDetectionTests(unittest.TestCase):
