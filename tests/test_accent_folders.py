@@ -282,5 +282,23 @@ class AccentFolderTests(unittest.TestCase):
         self.assertIn("Inherits=Adwaita,hicolor", index)
 
 
+    def test_icon_cache_signature_changes_with_recolor_code(self) -> None:
+        # Upgrading Monet can change the SVG recoloring while the palette
+        # colors and installed Adwaita stay identical.  The cache key must
+        # include the recolor code, otherwise old artwork is reused forever.
+        from unittest import mock
+
+        adwaita = folder_icons._adwaita_dir()
+        args = ("#7ab648", "#1d1d1d", "#fafafa")
+        before = folder_icons._set_signature(adwaita, *args)
+        with mock.patch.object(
+            folder_icons, "_recolor_version", return_value="new-recolor-code"
+        ):
+            after = folder_icons._set_signature(adwaita, *args)
+        self.assertNotEqual(
+            before, after, "icon cache reused artwork across recolor changes"
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
