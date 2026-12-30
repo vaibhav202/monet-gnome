@@ -613,6 +613,14 @@ class GdmBackendTests(unittest.TestCase):
         self.pkexec = mock.patch.object(backends.shutil, "which", return_value="/usr/bin/pkexec")
         self.pkexec.start()
         self.addCleanup(self.pkexec.stop)
+        # These tests model a system where the root-owned helper is installed;
+        # hosts (and CI) without /usr/local/libexec/monet-gnome-gdm-helper must
+        # not make pkexec-dependent tests fail or pass depending on the machine.
+        self.trusted = mock.patch.object(
+            backends, "_trusted_helper_path", return_value=Path(gdm_helper.HELPER_PATH)
+        )
+        self.trusted.start()
+        self.addCleanup(self.trusted.stop)
 
     def _context(
         self,
@@ -1122,6 +1130,13 @@ class GdmBackendTests(unittest.TestCase):
         self.assertTrue(request_seen["id"])
         wait_mock.assert_called_once_with(request_seen["id"])
         helper_mock.assert_not_called()
+
+
+class GdmHelperSecurityTests(unittest.TestCase):
+    """pkexec must never execute user-writable code as root."""
+
+    def setUp(self) -> None:
+        reset_environment()
 
     def test_apply_helper_command_never_pkexecs_user_writable_code(self) -> None:
         # Running `pkexec python ~/.local/share/.../gdm_helper.py` let any
