@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
+import threading
 import unittest
 from unittest import mock
 
@@ -158,6 +160,46 @@ class WatcherMonitorTests(unittest.TestCase):
 
         self._pump(replace)
         self.assertEqual(self.reasons, ["wallpaper file changed"])
+
+
+class WatcherLockContentionTests(unittest.TestCase):
+    def setUp(self) -> None:
+        reset_environment()
+        self.w = watcher.Watcher(log_changes=False)
+        self.addCleanup(self._cleanup)
+
+    def _cleanup(self) -> None:
+        for monitor in self.w._monitors:
+            monitor.cancel()
+        if self.w._timeout_id is not None:
+            GLib.source_remove(self.w._timeout_id)
+
+    def test_run_pending_reschedules_when_another_apply_holds_the_lock(self) -> None:
+        # If a daemon apply is triggered while another process holds the
+        # apply lock (e.g. a GUI Apply waiting on its GDM sync), the watcher
+        # must reschedule instead of dropping the change or blocking the
+        # main loop for the whole lock timeout.
+        paths.ensure_directories()
+        lock_fd = os.open(paths.STATE_DIR / "apply.lock", os.O_CREAT | os.O_RDWR, 0o600)
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+
+        def release() -> None:
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+            os.close(lock_fd)
+
+        timer = threading.Timer(0.4, release)
+        timer.daemon = True
+        timer.start()
+        self.w._pending_reason = "system light/dark mode changed"
+        try:
+            self.w._run_pending()
+        finally:
+            if timer.is_alive():
+                timer.cancel()
+                release()
+        self.assertIsNotNone(
+            self.w._timeout_id, "lock contention dropped the pending change"
+        )
 
 
 if __name__ == "__main__":
