@@ -459,10 +459,18 @@ def _default_icon_colors() -> tuple[str, str]:
     return "#1d1d1d", "#fafafa"
 
 
+def _recolor_version() -> str:
+    """Fingerprint of this module's recoloring code, for cache busting."""
+    try:
+        return hashlib.sha1(Path(__file__).read_bytes()).hexdigest()[:12]
+    except OSError:
+        return "unknown"
+
+
 def _set_signature(
     adwaita: Path, accent_hex: str, foreground_hex: str, background_hex: str
 ) -> str:
-    """Content-address the generated artwork: colors + installed Adwaita."""
+    """Content-address the generated artwork: code + colors + installed Adwaita."""
     index = adwaita / INDEX_NAME
     try:
         info = index.stat()
@@ -470,7 +478,9 @@ def _set_signature(
     except OSError:
         source = "unknown"
     digest = hashlib.sha1(
-        f"{accent_hex}|{foreground_hex}|{background_hex}|{source}".encode("utf-8")
+        f"{_recolor_version()}|{accent_hex}|{foreground_hex}|{background_hex}|{source}".encode(
+            "utf-8"
+        )
     ).hexdigest()[:16]
     return digest
 
