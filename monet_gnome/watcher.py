@@ -42,6 +42,8 @@ def log(message: str, *, echo: bool = True) -> None:
 
 
 def _describe(result: Any) -> str:
+    if result.skipped:
+        return "skipped: " + ("; ".join(result.warnings) if result.warnings else "stale apply")
     if not result.ok:
         if result.error:
             return f"failed: {result.error}"
@@ -59,7 +61,7 @@ def _describe(result: Any) -> str:
 def apply_now(reason: str = "manual") -> Any:
     config = load_config()
     engine = Engine(log=lambda message: log(message, echo=False))
-    result = engine.apply(config=config)
+    result = engine.apply(config=config, coalesce=True)
     log(f"{reason}: {_describe(result)}")
     for warning in result.warnings:
         log(f"{reason}: warning: {warning}", echo=False)
