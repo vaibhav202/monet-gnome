@@ -10,6 +10,8 @@ on the thread that handles the button click.
 
 from __future__ import annotations
 
+import json
+import os
 import threading
 import time
 import unittest
@@ -208,6 +210,57 @@ class AppWindowApplyTests(unittest.TestCase):
         # raise or update widgets of a closed window.
         _pump_until(lambda: False, timeout=0.3)
 
+    def test_apply_does_not_overwrite_newer_settings(self) -> None:
+        # An Apply waiting on the cross-process lock used to call
+        # engine.apply(..., save=True), rewriting the click-time config after
+        # the user had already changed a setting; _apply_done then replaced the
+        # preview with the stale palette.
+        import fcntl
+
+        from monet_gnome import paths
+        from monet_gnome.palette import SCHEME_KEYS
+
+        self._wait_preview_ready()
+        paths.ensure_directories()
+        lock_fd = os.open(paths.STATE_DIR / "apply.lock", os.O_CREAT | os.O_RDWR, 0o600)
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        entered = threading.Event()
+        original = Engine.apply
+
+        def spy(engine, **kwargs):
+            entered.set()
+            return original(engine, **kwargs)
+
+        try:
+            with mock.patch.object(Engine, "apply", autospec=True, side_effect=spy):
+                self.window._on_apply()
+                self.assertTrue(entered.wait(10), "apply never reached the lock")
+                # User picks a new scheme while Apply is waiting.
+                self.window.scheme_row.set_selected(SCHEME_KEYS.index("vibrant"))
+                self.assertEqual(
+                    json.loads(paths.CONFIG_FILE.read_text(encoding="utf-8"))["scheme"],
+                    "vibrant",
+                )
+        finally:
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+            os.close(lock_fd)
+
+        self.assertTrue(self._wait_apply_settled())
+        self.assertEqual(
+            json.loads(paths.CONFIG_FILE.read_text(encoding="utf-8"))["scheme"],
+            "vibrant",
+            "a finishing Apply overwrote newer settings on disk",
+        )
+        self.assertEqual(self.window.config.scheme, "vibrant")
+        self.assertTrue(
+            _pump_until(
+                lambda: self.window.preview_palette is not None
+                and self.window.preview_palette.scheme == "vibrant",
+                timeout=15.0,
+            ),
+            "preview was rebuilt from stale applied settings",
+        )
+
     def test_apply_writes_the_light_shell_theme(self) -> None:
         self._wait_preview_ready()
         self.window._on_apply()
@@ -270,6 +323,54 @@ class AppWindowApplyTests(unittest.TestCase):
         self.assertEqual(
             len(threads), 1, "a second Reset ran while the first was in flight"
         )
+
+    def test_settings_changes_during_reset_cannot_reenable_auto_apply(self) -> None:
+        # Reset turns auto_apply off on disk, but self.config still had True
+        # until _reset_done reloaded it.  Changing any setting while a slow
+        # Reset was in flight saved that stale object and re-enabled the
+        # daemon, which could immediately undo the Reset.
+        self.window.config.auto_apply = True
+        self.window._updating = True
+        try:
+            self.window._hydrate()
+        finally:
+            self.window._updating = False
+        save_config(self.window.config)
+        self.assertTrue(load_config().auto_apply)
+
+        entered = threading.Event()
+        release = threading.Event()
+        original = Engine.reset
+
+        def slow_reset(engine, *args, **kwargs):
+            result = original(engine, *args, **kwargs)
+            entered.set()
+            release.wait(10)
+            return result
+
+        with mock.patch.object(Engine, "reset", autospec=True, side_effect=slow_reset):
+            self.window._on_reset_response(None, "reset")
+            self.assertTrue(entered.wait(10), "reset never reached the backend")
+            self.assertFalse(load_config().auto_apply)
+
+            # User (or programmatic widget change) touches a setting mid-reset.
+            self.window.accent_folders_row.set_active(
+                not self.window.accent_folders_row.get_active()
+            )
+            self.assertFalse(
+                self.window.accent_folders_row.get_sensitive(),
+                "settings controls must be insensitive during Reset",
+            )
+            self.assertFalse(
+                load_config().auto_apply,
+                "changing a setting during Reset re-enabled auto_apply",
+            )
+            release.set()
+            settled = self._wait_reset_settled()
+
+        self.assertTrue(settled)
+        self.assertFalse(load_config().auto_apply)
+        self.assertFalse(self.window._switch_rows["auto_apply"].get_active())
 
     def test_reset_failure_shows_error_and_reenables_button(self) -> None:
         def boom(engine, *args, **kwargs):
