@@ -275,6 +275,27 @@ class ShellBackendTests(unittest.TestCase):
         self.assertFalse(shell_theme.theme_root().exists())
         self.assertFalse(shell_extension.extension_dir().exists())
 
+    def test_light_apply_after_dark_rewrites_shell_css_while_extension_running(self) -> None:
+        # Reported regression: after switching to light mode the Shell kept
+        # its dark colors.  With Monet's extension running the User Themes
+        # blank/re-set is skipped, so the CSS file rewrite is the only live
+        # signal the Shell gets — it must actually flip dark → light.
+        _set_user_theme_name(shell_theme.SHELL_THEME_NAME)
+        with mock.patch.object(shell_extension, "is_running", return_value=True):
+            self.backend.apply(self._context(mode="dark"))
+            dark_css = shell_theme.css_path().read_text(encoding="utf-8")
+
+            self.backend.apply(self._context(mode="light"))
+            light_css = shell_theme.css_path().read_text(encoding="utf-8")
+
+        self.assertEqual(dark_css, shell_theme.render_shell_css(self.palette, "dark"))
+        self.assertEqual(
+            light_css, shell_theme.render_shell_css(self.palette, "light")
+        )
+        self.assertNotEqual(dark_css, light_css)
+        # The skip must not have touched the User Themes name.
+        self.assertEqual(_user_theme_name(), shell_theme.SHELL_THEME_NAME)
+
     def test_apply_when_monet_extension_loaded_does_not_toggle_user_theme(self) -> None:
         # Monet's own extension watches the CSS file and reloads by itself;
         # blanking the User Themes name would force GNOME Shell to rebuild its
