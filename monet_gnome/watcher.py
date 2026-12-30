@@ -91,6 +91,7 @@ class Watcher:
         self._timeout_id: int | None = None
         self._pending_reason = ""
         self._config_snapshot: dict[str, Any] | None = None
+        self._lock_wait_logged = False
 
     # -- monitors -----------------------------------------------------------
     def _watch_setting(self, schema: str, key: str, callback: Any) -> None:
@@ -226,6 +227,7 @@ class Watcher:
     # -- debounce -----------------------------------------------------------
     def _schedule(self, reason: str, *, delay_ms: int = DEBOUNCE_MS) -> None:
         self._pending_reason = reason
+        self._lock_wait_logged = False
         if self._log_changes:
             log(f"change detected: {reason}", echo=False)
         if self._timeout_id is not None:
@@ -244,12 +246,17 @@ class Watcher:
         try:
             apply_now(reason)
         except ApplyLockError:
-            if self._log_changes:
+            # One line per wait, not one per 1 s retry (a polkit prompt can
+            # hold the lock for minutes).
+            if self._log_changes and not self._lock_wait_logged:
                 log(f"{reason}: waiting for another apply to finish", echo=False)
+                self._lock_wait_logged = True
             self._timeout_id = GLib.timeout_add(LOCK_RETRY_MS, self._run_pending)
             return GLib.SOURCE_REMOVE
         except Exception as error:  # noqa: BLE001 - daemon must survive bad wallpapers
+            self._lock_wait_logged = False
             log(f"{reason}: unexpected error {type(error).__name__}: {error}")
+        self._lock_wait_logged = False
         self._refresh_wallpaper_monitor()
         return GLib.SOURCE_REMOVE
 
@@ -285,6 +292,9 @@ class Watcher:
                 apply_now("startup")
             except ApplyLockError:
                 self._pending_reason = "startup"
+                if self._log_changes and not self._lock_wait_logged:
+                    log("startup: waiting for another apply to finish", echo=False)
+                    self._lock_wait_logged = True
                 self._timeout_id = GLib.timeout_add(LOCK_RETRY_MS, self._run_pending)
             except Exception as error:  # noqa: BLE001
                 log(f"startup apply failed: {error}")
