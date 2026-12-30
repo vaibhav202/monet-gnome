@@ -35,7 +35,7 @@ _SOURCE_COLOR_CACHE_LIMIT = 16
 # uses one shared status file keyed by content hash, so two overlapping applies
 # overwrite each other's status and wait out GDM_SYNC_TIMEOUT (60 s).  An
 # advisory flock serializes them across processes.
-APPLY_LOCK_TIMEOUT = 45.0
+APPLY_LOCK_TIMEOUT = 330.0  # above GDM_HELPER_TIMEOUT (includes polkit prompt)
 
 
 class ApplyLockError(RuntimeError):
@@ -43,7 +43,10 @@ class ApplyLockError(RuntimeError):
 
 
 @contextmanager
-def _apply_lock(timeout: float = APPLY_LOCK_TIMEOUT) -> Iterator[None]:
+def _apply_lock(timeout: float | None = None) -> Iterator[None]:
+    # Resolve the default at call time so tests (and callers) can patch it.
+    if timeout is None:
+        timeout = APPLY_LOCK_TIMEOUT
     paths.ensure_directories()
     lock_path = paths.STATE_DIR / "apply.lock"
     descriptor = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
@@ -54,7 +57,7 @@ def _apply_lock(timeout: float = APPLY_LOCK_TIMEOUT) -> Iterator[None]:
                 fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 break
             except BlockingIOError:
-                if time.monotonic() >= deadline:
+                if timeout <= 0 or time.monotonic() >= deadline:
                     raise ApplyLockError(
                         "another Monet apply is still running"
                     ) from None
@@ -287,6 +290,7 @@ class Engine:
         mode: str | None = None,
         save: bool = False,
         coalesce: bool = False,
+        lock_timeout: float | None = None,
     ) -> ApplyResult:
         # For automatic (daemon) applies, remember the mode that triggered this
         # request before waiting on the cross-process lock.
@@ -296,8 +300,21 @@ class Engine:
             if config.mode == "auto":
                 requested_mode = resolve_mode(config)
 
-        with _apply_lock():
+        with _apply_lock(lock_timeout):
             config = config or load_config()
+            if coalesce:
+                # Reload inside the lock: auto_apply may have been turned off
+                # (e.g. by Reset) while this apply was waiting for another one.
+                config = load_config()
+                if not config.auto_apply and not dry_run:
+                    return ApplyResult(
+                        mode=resolve_mode(config),
+                        palette=None,
+                        dry_run=dry_run,
+                        timestamp=_dt.datetime.now().isoformat(timespec="seconds"),
+                        warnings=["automatic re-theming is disabled"],
+                        skipped=True,
+                    )
             state = State()
             timestamp = _dt.datetime.now().isoformat(timespec="seconds")
 
