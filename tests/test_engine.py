@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest import mock
 
 from tests.common import WALLPAPER, WALLPAPER_ALT, reset_environment, patch_user_systemd  # noqa: F401
-from monet_gnome import backends, colors, extract, firefox, gsettings, gtk_css, paths, shell_theme, vscode
+from monet_gnome import backends, colors, engine, extract, firefox, gsettings, gtk_css, paths, shell_theme, vscode
 from monet_gnome.config import Config, load_config, save_config
 from monet_gnome.engine import Engine, clear_source_color_cache, resolve_mode, uri_to_path
 from monet_gnome.palette import build_builtin_palette
@@ -298,11 +298,19 @@ class EngineFlowTests(unittest.TestCase):
         gsettings.set_string(QT_SCHEMA, "color-scheme", "default")
         save_config(Config(mode="auto", seed="#3584e4", apply_flatpak=False))
         results: list = []
-        thread = threading.Thread(
-            target=lambda: results.append(
-                watcher.apply_now("system light/dark mode changed")
-            )
-        )
+        retry = threading.Event()
+
+        def run_with_retry():
+            while True:
+                try:
+                    results.append(
+                        watcher.apply_now("system light/dark mode changed")
+                    )
+                    return
+                except engine.ApplyLockError:
+                    retry.wait(10)
+
+        thread = threading.Thread(target=run_with_retry)
         try:
             thread.start()
             time.sleep(0.3)
@@ -311,22 +319,105 @@ class EngineFlowTests(unittest.TestCase):
         finally:
             fcntl.flock(lock_fd, fcntl.LOCK_UN)
             os.close(lock_fd)
+            retry.set()
         thread.join(30)
 
         self.assertEqual(len(results), 1)
         result = results[0]
-        self.assertTrue(
-            getattr(result, "skipped", False),
-            "stale queued daemon apply replayed the old mode",
+        self.assertEqual(
+            result.mode,
+            "dark",
+            "daemon apply replayed the stale light mode",
         )
-        self.assertEqual(result.mode, "dark")
         # Nothing was themed light by the stale apply.
-        fresh = Engine().apply(config=load_config())
-        self.assertEqual(fresh.mode, "dark")
         self.assertNotIn(
-            fresh.palette.light["primary"],
+            result.palette.light["primary"],
             shell_theme.css_path().read_text(encoding="utf-8"),
         )
+
+    def test_queued_daemon_apply_honors_auto_apply_turned_off(self) -> None:
+        # Reset turns auto_apply off on disk; a daemon apply that was waiting
+        # on the apply lock must not reload the old config from before the lock
+        # and re-theme the desktop.  `daemon --once` (reason="manual") is an
+        # explicit request and must still apply with auto_apply off.
+        import fcntl
+
+        from monet_gnome import paths, watcher
+
+        paths.ensure_directories()
+        lock_fd = os.open(paths.STATE_DIR / "apply.lock", os.O_CREAT | os.O_RDWR, 0o600)
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        save_config(Config(seed="#3584e4", mode="light", auto_apply=True))
+        results: list = []
+        retry = threading.Event()
+
+        def run_with_retry():
+            while True:
+                try:
+                    results.append(
+                        watcher.apply_now("system light/dark mode changed")
+                    )
+                    return
+                except engine.ApplyLockError:
+                    retry.wait(10)
+
+        thread = threading.Thread(target=run_with_retry)
+        try:
+            thread.start()
+            time.sleep(0.3)
+            config = load_config()
+            config.auto_apply = False
+            save_config(config)
+        finally:
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+            os.close(lock_fd)
+            retry.set()
+        thread.join(30)
+
+        self.assertEqual(len(results), 1)
+        self.assertTrue(
+            getattr(results[0], "skipped", False),
+            "waiting daemon apply ignored auto_apply=False",
+        )
+        self.assertIsNone(results[0].palette)
+
+        once = watcher.apply_now("manual")
+        self.assertTrue(once.ok)
+        self.assertFalse(once.skipped)
+
+    def test_engine_skips_stale_coalesced_apply_after_lock(self) -> None:
+        # When a coalesced apply actually holds the lock, its requested mode
+        # (captured before waiting) must match the current system mode; if the
+        # user toggled meanwhile, the apply is skipped rather than replaying
+        # a stale theme.
+        import fcntl
+
+        from monet_gnome import paths
+
+        paths.ensure_directories()
+        lock_fd = os.open(paths.STATE_DIR / "apply.lock", os.O_CREAT | os.O_RDWR, 0o600)
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        gsettings.set_string(QT_SCHEMA, "color-scheme", "default")
+        config = Config(mode="auto", seed="#3584e4", apply_flatpak=False)
+        results: list = []
+
+        def queued():
+            results.append(Engine().apply(config=config, coalesce=True))
+
+        thread = threading.Thread(target=queued)
+        try:
+            thread.start()
+            time.sleep(0.3)
+            gsettings.set_string(QT_SCHEMA, "color-scheme", "prefer-dark")
+        finally:
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+            os.close(lock_fd)
+        thread.join(30)
+
+        self.assertEqual(len(results), 1)
+        self.assertTrue(results[0].skipped)
+        self.assertEqual(results[0].mode, "dark")
+        self.assertIsNone(results[0].palette)
 
     def test_queued_apply_resolves_latest_mode_after_lock(self) -> None:
         # A GUI/CLI apply resolved its mode before waiting on the lock; if the
@@ -361,6 +452,39 @@ class EngineFlowTests(unittest.TestCase):
             result.palette.dark["primary"],
             shell_theme.css_path().read_text(encoding="utf-8"),
         )
+
+    def test_apply_lock_timeout_exceeds_gdm_helper_timeout_and_is_patchable(self) -> None:
+        import fcntl
+
+        from monet_gnome import engine
+
+        self.assertGreater(
+            engine.APPLY_LOCK_TIMEOUT,
+            backends.GDM_HELPER_TIMEOUT,
+            "lock waiters time out before work done under the lock can finish",
+        )
+        paths.ensure_directories()
+        lock_fd = os.open(paths.STATE_DIR / "apply.lock", os.O_CREAT | os.O_RDWR, 0o600)
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        errors: list[Exception] = []
+
+        def wait_for_lock():
+            try:
+                with engine._apply_lock():
+                    pass
+            except Exception as error:  # noqa: BLE001
+                errors.append(error)
+
+        try:
+            with mock.patch.object(engine, "APPLY_LOCK_TIMEOUT", 0.1):
+                thread = threading.Thread(target=wait_for_lock)
+                thread.start()
+                thread.join(5)
+        finally:
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+            os.close(lock_fd)
+        self.assertEqual(len(errors), 1, "patching APPLY_LOCK_TIMEOUT had no effect")
+        self.assertIsInstance(errors[0], engine.ApplyLockError)
 
     def test_concurrent_applies_are_serialized(self) -> None:
         # Toggling the system theme and clicking Apply at the same time can
