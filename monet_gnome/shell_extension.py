@@ -50,23 +50,12 @@ export default class MonetShellTheme extends Extension {
         this._applied = false;
         this._monitor = null;
         this._monitorId = 0;
+        this._monitorPath = null;
+        this._monitorNames = null;
         this._extensionStateId = 0;
         this._reapplyId = 0;
 
-        const directory = this._file.get_parent();
-        if (directory.query_exists(null)) {
-            this._monitor = directory.monitor_directory(
-                Gio.FileMonitorFlags.WATCH_MOVES, null);
-            this._monitorId = this._monitor.connect(
-                'changed', (_monitor, file, otherFile) => {
-                    const names = [
-                        file?.get_basename?.(),
-                        otherFile?.get_basename?.(),
-                    ];
-                    if (names.includes('gnome-shell.css'))
-                        this._queueReapply();
-                });
-        }
+        this._ensureMonitor();
 
         this._sync();
 
@@ -79,7 +68,65 @@ export default class MonetShellTheme extends Extension {
         }
     }
 
+    // The stylesheet's directory may not exist yet (fresh session before the
+    // first apply, or right after a reset).  Watch the themes directory in
+    // that case and upgrade the watch once the theme tree appears; without
+    // this a running extension would never notice later applies, and because
+    // it still reports active the User Themes fallback is skipped, leaving
+    // the Shell on stale colors until the next login.
+    _ensureMonitor() {
+        const directory = this._file ? this._file.get_parent() : null;
+        if (directory && directory.query_exists(null)) {
+            if (this._monitorPath === directory.get_path())
+                return;
+            this._startMonitor(directory, ['gnome-shell.css']);
+            return;
+        }
+        const themes = directory ? directory.get_parent()?.get_parent() : null;
+        if (themes && themes.query_exists(null)) {
+            if (this._monitorPath === themes.get_path())
+                return;
+            this._startMonitor(themes, ['monet-gnome']);
+            return;
+        }
+        this._clearMonitor();
+    }
+
+    _startMonitor(directory, names) {
+        this._clearMonitor();
+        try {
+            this._monitor = directory.monitor_directory(
+                Gio.FileMonitorFlags.WATCH_MOVES, null);
+        } catch (e) {
+            this._monitor = null;
+            return;
+        }
+        this._monitorPath = directory.get_path();
+        this._monitorNames = names;
+        this._monitorId = this._monitor.connect(
+            'changed', (_monitor, file, otherFile) => {
+                const names = [
+                    file?.get_basename?.(),
+                    otherFile?.get_basename?.(),
+                ];
+                if (names.some(name => name && this._monitorNames?.includes(name)))
+                    this._queueReapply();
+            });
+    }
+
+    _clearMonitor() {
+        if (this._monitorId) {
+            this._monitor.disconnect(this._monitorId);
+            this._monitorId = 0;
+        }
+        this._monitor?.cancel();
+        this._monitor = null;
+        this._monitorPath = null;
+        this._monitorNames = null;
+    }
+
     _sync() {
+        this._ensureMonitor();
         if (this._file && this._file.query_exists(null)) {
             Main.setThemeStylesheet(STYLESHEET);
             Main.loadTheme();
@@ -109,12 +156,7 @@ export default class MonetShellTheme extends Extension {
     }
 
     disable() {
-        if (this._monitorId) {
-            this._monitor.disconnect(this._monitorId);
-            this._monitorId = 0;
-        }
-        this._monitor?.cancel();
-        this._monitor = null;
+        this._clearMonitor();
 
         if (this._extensionStateId) {
             Main.extensionManager?.disconnect(this._extensionStateId);
