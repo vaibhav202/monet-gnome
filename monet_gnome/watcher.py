@@ -16,12 +16,14 @@ from gi.repository import Gio, GLib  # noqa: E402
 
 from . import folder_icons, gsettings, paths
 from .config import load_config
-from .engine import BACKGROUND_SCHEMA, INTERFACE_SCHEMA, Engine, resolve_mode
+from .engine import BACKGROUND_SCHEMA, INTERFACE_SCHEMA, ApplyLockError, Engine, resolve_mode
 
 DEBOUNCE_MS = 1200
 # A system light/dark toggle is a single unambiguous event, so react quickly
 # instead of waiting out the full coalescing window.
 MODE_DEBOUNCE_MS = 250
+# Retry delay when another process holds the apply lock.
+LOCK_RETRY_MS = 1000
 LOG_FILE = paths.STATE_DIR / "monet-gnome.log"
 _MAX_LOG_BYTES = 512 * 1024
 
@@ -61,7 +63,12 @@ def _describe(result: Any) -> str:
 def apply_now(reason: str = "manual") -> Any:
     config = load_config()
     engine = Engine(log=lambda message: log(message, echo=False))
-    result = engine.apply(config=config, coalesce=True)
+    automatic = reason != "manual"
+    # Never block the daemon's main loop on another process's GDM sync; the
+    # watcher reschedules on ApplyLockError instead.
+    result = engine.apply(
+        config=config, coalesce=automatic, lock_timeout=0 if automatic else None
+    )
     log(f"{reason}: {_describe(result)}")
     for warning in result.warnings:
         log(f"{reason}: warning: {warning}", echo=False)
@@ -236,6 +243,11 @@ class Watcher:
             return GLib.SOURCE_REMOVE
         try:
             apply_now(reason)
+        except ApplyLockError:
+            if self._log_changes:
+                log(f"{reason}: waiting for another apply to finish", echo=False)
+            self._timeout_id = GLib.timeout_add(LOCK_RETRY_MS, self._run_pending)
+            return GLib.SOURCE_REMOVE
         except Exception as error:  # noqa: BLE001 - daemon must survive bad wallpapers
             log(f"{reason}: unexpected error {type(error).__name__}: {error}")
         self._refresh_wallpaper_monitor()
@@ -271,6 +283,9 @@ class Watcher:
         if apply_on_start and config.auto_apply:
             try:
                 apply_now("startup")
+            except ApplyLockError:
+                self._pending_reason = "startup"
+                self._timeout_id = GLib.timeout_add(LOCK_RETRY_MS, self._run_pending)
             except Exception as error:  # noqa: BLE001
                 log(f"startup apply failed: {error}")
         self._refresh_wallpaper_monitor()
