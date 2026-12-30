@@ -21,10 +21,10 @@ jobs:
             libadwaita-1-0 gir1.2-adw-1 \
             gsettings-desktop-schemas libglib2.0-bin \
             gir1.2-gtk-3.0 adwaita-icon-theme gnome-shell-common \
-            gnome-text-editor ptyxis
+            gnome-text-editor ptyxis xvfb xauth
 
       - name: Run test suite
         env:
           GSETTINGS_BACKEND: memory
         run: |
-          python3 -m unittest discover -s tests -t .
+          xvfb-run -a python3 -m unittest discover -s tests -t .
