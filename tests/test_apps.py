@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 import unittest
 from unittest import mock
 
@@ -47,7 +48,7 @@ class RefreshOneAppTests(unittest.TestCase):
             detail, warnings = apps._refresh_app(SOFTWARE)
         self.assertEqual(detail, "GNOME Software will reload on next open")
         self.assertEqual(warnings, [])
-        quit_mock.assert_called_once_with(SOFTWARE, "/usr/bin/gnome-software")
+        quit_mock.assert_called_once_with(SOFTWARE, "/usr/bin/gnome-software", mock.ANY)
 
     def test_quit_failure_is_a_warning_not_an_exception(self) -> None:
         with mock.patch.object(apps, "_session_bus_has_owner", return_value=True), \
@@ -80,6 +81,52 @@ class RefreshOneAppTests(unittest.TestCase):
         self.assertIn("close its window", warnings[0])
 
 
+class RefreshDeadlineTests(unittest.TestCase):
+    """The refresh must never stall an apply behind slow resident apps."""
+
+    def test_refresh_stops_starting_new_apps_after_deadline(self) -> None:
+        visited: list[str] = []
+
+        def slow_refresh(app, deadline=None):
+            visited.append(app.key)
+            time.sleep(0.2)
+            return "", []
+
+        with mock.patch.object(apps, "REFRESH_DEADLINE_SECONDS", 0.1), \
+                mock.patch.object(apps, "_refresh_app", side_effect=slow_refresh):
+            detail, warnings = apps.refresh_resident_apps()
+
+        self.assertEqual(visited, ["nautilus"], "both apps ran past the deadline")
+        self.assertEqual(detail, "")
+        self.assertTrue(
+            any("timed out" in warning for warning in warnings), warnings
+        )
+
+    def test_quit_app_wait_respects_deadline(self) -> None:
+        # The app never disappears from the bus; the deadline must cut the
+        # 1.5 s exit-wait short instead of stalling the apply.
+        with mock.patch.object(apps, "_session_bus_has_owner", return_value=True), \
+                mock.patch.object(apps, "run", return_value=_Result(returncode=0)):
+            started = time.monotonic()
+            exited, error = apps._quit_app(
+                NAUTILUS, "/usr/bin/nautilus", deadline=time.monotonic() + 0.05
+            )
+            elapsed = time.monotonic() - started
+        self.assertFalse(exited)
+        self.assertLess(elapsed, 1.0, "exit-wait ignored the deadline")
+        self.assertTrue(error)
+
+    def test_quit_app_skips_when_deadline_already_passed(self) -> None:
+        with mock.patch.object(apps, "_session_bus_has_owner", return_value=True), \
+                mock.patch.object(apps, "run", return_value=_Result(returncode=0)) as run_mock:
+            exited, error = apps._quit_app(
+                NAUTILUS, "/usr/bin/nautilus", deadline=time.monotonic() - 1
+            )
+        self.assertFalse(exited)
+        self.assertTrue(error)
+        run_mock.assert_not_called()
+
+
 class RefreshResidentAppsTests(unittest.TestCase):
     def test_details_from_multiple_apps_are_joined(self) -> None:
         results = {
@@ -87,7 +134,7 @@ class RefreshResidentAppsTests(unittest.TestCase):
             "software": ("GNOME Software will reload when its last window closes", []),
         }
         with mock.patch.object(
-            apps, "_refresh_app", side_effect=lambda app: results[app.key]
+            apps, "_refresh_app", side_effect=lambda app, deadline=None: results[app.key]
         ):
             detail, warnings = apps.refresh_resident_apps()
         self.assertEqual(
@@ -98,7 +145,7 @@ class RefreshResidentAppsTests(unittest.TestCase):
         self.assertEqual(warnings, [])
 
     def test_one_failing_app_does_not_block_the_other(self) -> None:
-        def fake(app):
+        def fake(app, deadline=None):
             if app.key == "nautilus":
                 raise RuntimeError("boom")
             return "GNOME Software will reload on next open", []
