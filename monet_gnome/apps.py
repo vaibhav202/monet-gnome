@@ -28,6 +28,13 @@ from .util import run
 
 _REFRESH_TIMEOUT = 6 * 60 * 60
 
+# Upper bound on how long refreshing resident apps may delay an apply.  A slow
+# or hung resident app used to stretch a single apply to tens of seconds —
+# the Shell theme is written last, so a stalled GTK4 refresh left the shell
+# in the old colors while the app appeared frozen.  The deadline keeps the
+# whole apply bounded; a missed refresh only costs one stale app window.
+REFRESH_DEADLINE_SECONDS = 4.0
+
 
 @dataclass(frozen=True)
 class _ResidentApp:
@@ -211,15 +218,22 @@ def _window_count(app: _ResidentApp) -> int | None:
         return None
 
 
-def _quit_app(app: _ResidentApp, executable: str) -> tuple[bool, str]:
+def _quit_app(
+    app: _ResidentApp, executable: str, deadline: float | None = None
+) -> tuple[bool, str]:
     """Quit a resident app and return (exited, error_detail)."""
+    remaining = None if deadline is None else deadline - time.monotonic()
+    if remaining is not None and remaining <= 0:
+        return False, "refresh timed out"
     try:
-        result = run([executable, "--quit"], timeout=8)
+        timeout = 8.0 if remaining is None else max(0.5, min(8.0, remaining))
+        result = run([executable, "--quit"], timeout=timeout)
     except Exception as error:  # noqa: BLE001
         return False, str(error)
     # "<app> --quit" can return a non-zero GApplication status even though it
     # quit successfully, so confirm via the session bus name disappearing.
-    for _ in range(15):
+    wait = 1.5 if remaining is None else max(0.0, min(1.5, remaining))
+    for _ in range(int(wait / 0.1)):
         if not _session_bus_has_owner(app.bus_name):
             return True, ""
         time.sleep(0.1)
@@ -228,7 +242,7 @@ def _quit_app(app: _ResidentApp, executable: str) -> tuple[bool, str]:
         for line in (result.stderr or result.stdout or "").splitlines()
         if line.strip() and "Tracker3.Miner.Files" not in line
     ]
-    return False, lines[-1] if lines else ""
+    return False, lines[-1] if lines else "refresh timed out"
 
 
 def _spawn_deferred_watcher(app: _ResidentApp, executable: str) -> bool:
@@ -258,16 +272,20 @@ def _spawn_deferred_watcher(app: _ResidentApp, executable: str) -> bool:
         return False
 
 
-def _refresh_app(app: _ResidentApp) -> tuple[str, list[str]]:
+def _refresh_app(
+    app: _ResidentApp, deadline: float | None = None
+) -> tuple[str, list[str]]:
     """Refresh one resident app; returns (detail, warnings). Never raises."""
     if not _session_bus_has_owner(app.bus_name):
         return "", []
     executable = shutil.which(app.executable_name)
     if not executable:
         return "", []
+    if deadline is not None and time.monotonic() >= deadline:
+        return "", [f"Could not refresh resident {app.label}: timed out"]
     windows = _window_count(app)
     if windows == 0:
-        exited, error = _quit_app(app, executable)
+        exited, error = _quit_app(app, executable, deadline)
         if exited:
             return f"{app.label} will reload on next open", []
         return "", [
@@ -286,13 +304,20 @@ def refresh_resident_apps() -> tuple[str, list[str]]:
     """Quit resident apps that would otherwise keep stale CSS.
 
     Returns a human-readable detail suffix and any warnings.  Never raises:
-    failing to refresh apps must not fail applying the theme.
+    failing to refresh apps must not fail applying the theme.  The whole
+    refresh is bounded by ``REFRESH_DEADLINE_SECONDS`` so a slow resident app
+    cannot stall an apply (and with it the Shell theme, which is written
+    after the GTK backends).
     """
     details: list[str] = []
     warnings: list[str] = []
+    deadline = time.monotonic() + REFRESH_DEADLINE_SECONDS
     for app in RESIDENT_APPS:
+        if time.monotonic() >= deadline:
+            warnings.append(f"Could not refresh resident {app.label}: timed out")
+            continue
         try:
-            detail, app_warnings = _refresh_app(app)
+            detail, app_warnings = _refresh_app(app, deadline)
         except Exception as error:  # noqa: BLE001
             detail, app_warnings = "", [f"Could not refresh resident {app.label}: {error}"]
         if detail:
