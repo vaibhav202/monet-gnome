@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
 from tests.common import WALLPAPER, WALLPAPER_ALT, reset_environment, patch_user_systemd  # noqa: F401
 from monet_gnome import backends, colors, extract, firefox, gsettings, gtk_css, paths, shell_theme, vscode
-from monet_gnome.config import Config, load_config
+from monet_gnome.config import Config, load_config, save_config
 from monet_gnome.engine import Engine, clear_source_color_cache, resolve_mode, uri_to_path
 from monet_gnome.palette import build_builtin_palette
 from monet_gnome.state import State
@@ -279,6 +282,154 @@ class EngineFlowTests(unittest.TestCase):
         third = Engine().apply(config=config, save=True)
         self.assertTrue(third.ok)
         self.assertNotIn("removed", {r.detail for r in third.reports})
+
+    def test_queued_auto_apply_skips_stale_system_mode(self) -> None:
+        # Rapid quick-settings toggles can queue several daemon applies behind
+        # the apply lock.  One that waited for the lock while the user toggled
+        # again must not replay the stale mode (which made the Shell appear to
+        # lag behind or briefly flip back to the previous theme).
+        import fcntl
+
+        from monet_gnome import paths, watcher
+
+        paths.ensure_directories()
+        lock_fd = os.open(paths.STATE_DIR / "apply.lock", os.O_CREAT | os.O_RDWR, 0o600)
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        gsettings.set_string(QT_SCHEMA, "color-scheme", "default")
+        save_config(Config(mode="auto", seed="#3584e4", apply_flatpak=False))
+        results: list = []
+        thread = threading.Thread(
+            target=lambda: results.append(
+                watcher.apply_now("system light/dark mode changed")
+            )
+        )
+        try:
+            thread.start()
+            time.sleep(0.3)
+            # The user toggles to dark while that apply is still queued.
+            gsettings.set_string(QT_SCHEMA, "color-scheme", "prefer-dark")
+        finally:
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+            os.close(lock_fd)
+        thread.join(30)
+
+        self.assertEqual(len(results), 1)
+        result = results[0]
+        self.assertTrue(
+            getattr(result, "skipped", False),
+            "stale queued daemon apply replayed the old mode",
+        )
+        self.assertEqual(result.mode, "dark")
+        # Nothing was themed light by the stale apply.
+        fresh = Engine().apply(config=load_config())
+        self.assertEqual(fresh.mode, "dark")
+        self.assertNotIn(
+            fresh.palette.light["primary"],
+            shell_theme.css_path().read_text(encoding="utf-8"),
+        )
+
+    def test_queued_apply_resolves_latest_mode_after_lock(self) -> None:
+        # A GUI/CLI apply resolved its mode before waiting on the lock; if the
+        # system toggled meanwhile it must theme for the latest mode, not the
+        # stale one it was created with.
+        import fcntl
+
+        from monet_gnome import paths
+
+        paths.ensure_directories()
+        lock_fd = os.open(paths.STATE_DIR / "apply.lock", os.O_CREAT | os.O_RDWR, 0o600)
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        gsettings.set_string(QT_SCHEMA, "color-scheme", "default")
+        config = Config(mode="auto", seed="#3584e4", apply_flatpak=False)
+        results: list = []
+        thread = threading.Thread(
+            target=lambda: results.append(Engine().apply(config=config, mode="light"))
+        )
+        try:
+            thread.start()
+            time.sleep(0.3)
+            gsettings.set_string(QT_SCHEMA, "color-scheme", "prefer-dark")
+        finally:
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+            os.close(lock_fd)
+        thread.join(30)
+
+        self.assertEqual(len(results), 1)
+        result = results[0]
+        self.assertEqual(result.mode, "dark", "queued apply used a stale mode")
+        self.assertIn(
+            result.palette.dark["primary"],
+            shell_theme.css_path().read_text(encoding="utf-8"),
+        )
+
+    def test_concurrent_applies_are_serialized(self) -> None:
+        # Toggling the system theme and clicking Apply at the same time can
+        # run the daemon and the GUI's Engine.apply concurrently.  Both stage
+        # GDM requests and wait for a single status file by content hash, so
+        # overlapping applies overwrite each other's status and stall for the
+        # full GDM_SYNC_TIMEOUT (60 s).  Applies must be serialized.
+        active = 0
+        peak = 0
+        original = backends.Gtk4Backend.apply
+
+        def slow_apply(self_backend, context):
+            nonlocal active, peak
+            active += 1
+            peak = max(peak, active)
+            try:
+                time.sleep(0.25)
+                return original(self_backend, context)
+            finally:
+                active -= 1
+
+        config = Config(seed="#3584e4", mode="light", apply_flatpak=False)
+        with mock.patch.object(backends.Gtk4Backend, "apply", autospec=True, side_effect=slow_apply):
+            threads = [
+                threading.Thread(target=Engine().apply, kwargs={"config": config, "save": True})
+                for _ in range(2)
+            ]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(30)
+
+        self.assertEqual(peak, 1, "two applies overlapped; GDM status can be clobbered")
+
+    def test_switching_back_to_auto_applies_the_restored_system_mode(self) -> None:
+        # An explicit light apply remembers the user's prefer-dark scheme and
+        # switches the system to light.  Switching back to auto restores that
+        # scheme — and the very apply that restores it must theme for the
+        # restored (dark) mode, not for the stale light one.  Reproduced on a
+        # real session: the first apply after set mode=auto kept the light
+        # theme while the system was already dark again.
+        gsettings.set_string(QT_SCHEMA, "color-scheme", "prefer-dark")
+        config = Config(mode="light", seed="#3584e4", apply_flatpak=False)
+        result = Engine().apply(config=config, save=True)
+        self.assertEqual(result.mode, "light")
+        self.assertEqual(gsettings.get_string(QT_SCHEMA, "color-scheme"), "default")
+
+        config = load_config()
+        config.mode = "auto"
+        switched = Engine().apply(config=config, save=True)
+
+        self.assertEqual(gsettings.get_string(QT_SCHEMA, "color-scheme"), "prefer-dark")
+        self.assertEqual(
+            switched.mode,
+            "dark",
+            "the apply that restored color-scheme kept the stale light mode",
+        )
+        self.assertEqual(
+            shell_theme.css_path().read_text(encoding="utf-8"),
+            shell_theme.render_shell_css(switched.palette, "dark"),
+        )
+
+        # A follow-up apply is a stable dark no-op (idempotent).
+        again = Engine().apply(config=load_config(), save=True)
+        self.assertEqual(again.mode, "dark")
+        self.assertEqual(
+            shell_theme.css_path().read_text(encoding="utf-8"),
+            shell_theme.render_shell_css(again.palette, "dark"),
+        )
 
     def test_reset_restores_user_files_and_originals(self) -> None:
         # Pre-existing user customisations that Monet must preserve.
