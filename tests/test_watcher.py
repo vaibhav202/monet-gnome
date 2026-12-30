@@ -168,6 +168,42 @@ class WatcherLockContentionTests(unittest.TestCase):
         self.w = watcher.Watcher(log_changes=False)
         self.addCleanup(self._cleanup)
 
+    def test_lock_wait_is_logged_once_per_wait(self) -> None:
+        # A slow password prompt can hold the lock for minutes; retrying once
+        # a second must not spam the log with a line per retry.
+        self.w._log_changes = True
+        self.w._pending_reason = "system light/dark mode changed"
+        with mock.patch.object(
+            watcher, "apply_now", side_effect=watcher.ApplyLockError("busy")
+        ), mock.patch.object(watcher, "log") as log_mock:
+            for _ in range(4):
+                self.w._run_pending()
+                if self.w._timeout_id is not None:
+                    GLib.source_remove(self.w._timeout_id)
+                    self.w._timeout_id = None
+            waited = [
+                call
+                for call in log_mock.call_args_list
+                if "waiting for another apply" in call.args[0]
+            ]
+            self.assertEqual(len(waited), 1, waited)
+
+            # A successful apply ends the wait; a later contended apply logs
+            # once again.
+            with mock.patch.object(watcher, "apply_now", return_value=mock.Mock()):
+                self.w._run_pending()
+            for _ in range(3):
+                self.w._run_pending()
+                if self.w._timeout_id is not None:
+                    GLib.source_remove(self.w._timeout_id)
+                    self.w._timeout_id = None
+            waited = [
+                call
+                for call in log_mock.call_args_list
+                if "waiting for another apply" in call.args[0]
+            ]
+            self.assertEqual(len(waited), 2, waited)
+
     def _cleanup(self) -> None:
         for monitor in self.w._monitors:
             monitor.cancel()
