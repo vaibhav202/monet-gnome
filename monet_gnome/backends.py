@@ -14,6 +14,7 @@ import io
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -1258,15 +1259,54 @@ def _gdm_present(root: Path = Path("/")) -> bool:
     return any((root / candidate.lstrip("/")).exists() for candidate in candidates)
 
 
+def _stat_path(path: Path) -> os.stat_result:
+    return path.stat()
+
+
+def _trusted_helper_path() -> Path | None:
+    """The root-owned GDM helper, if it cannot be replaced by this user.
+
+    ``pkexec`` authenticates the administrator, not the program it runs.  If
+    the target script lives under the user's home (or any user-writable
+    directory), another process running as the user could swap it between
+    password approval and execution and run arbitrary code as root.  Only the
+    root-owned system helper at ``gdm_helper.HELPER_PATH`` is trusted.
+    """
+    path = Path(gdm_helper.HELPER_PATH)
+    try:
+        info = _stat_path(path)
+    except OSError:
+        return None
+    if info.st_uid != 0 or not stat.S_ISREG(info.st_mode) or (info.st_mode & 0o022):
+        return None
+    parent = path.parent
+    while True:
+        try:
+            pinfo = _stat_path(parent)
+        except OSError:
+            return None
+        if pinfo.st_uid == 0 and not (pinfo.st_mode & 0o022):
+            return path
+        if pinfo.st_uid == os.geteuid() and (pinfo.st_mode & 0o200):
+            return None
+        if parent == parent.parent:
+            return None
+        parent = parent.parent
+
+
 def _gdm_helper_command() -> list[str] | None:
-    python = sys.executable or shutil.which("python3") or "/usr/bin/python3"
-    script = str(Path(gdm_helper.__file__).resolve())
     if os.geteuid() == 0:
-        return [python, script]
+        python = sys.executable or shutil.which("python3") or "/usr/bin/python3"
+        return [python, str(Path(gdm_helper.__file__).resolve())]
     pkexec = shutil.which("pkexec")
     if not pkexec:
         return None
-    return [pkexec, python, script]
+    helper = _trusted_helper_path()
+    if helper is None:
+        return None
+    # The helper is root-owned with a Python shebang; let pkexec execute it
+    # directly so no user-writable interpreter argument or script is involved.
+    return [pkexec, str(helper)]
 
 
 def _normalize_gdm_result(payload: dict[str, Any]) -> dict[str, Any]:
@@ -1311,12 +1351,14 @@ def _run_gdm_helper(
 ) -> dict[str, Any]:
     command = _gdm_helper_command()
     if command is None:
-        return {
-            "ok": False,
-            "error": "pkexec (polkit) is required to authorize GDM changes",
-            "warnings": [],
-            "auto_sync": False,
-        }
+        error = "pkexec (polkit) is required to authorize GDM changes"
+        if shutil.which("pkexec"):
+            error += (
+                "; install the root-owned helper once with: sudo install -m 755 "
+                f"-o root -g root {Path(gdm_helper.__file__).resolve()} "
+                f"{gdm_helper.HELPER_PATH}"
+            )
+        return {"ok": False, "error": error, "warnings": [], "auto_sync": False}
     try:
         result = run([*command, *arguments], timeout=timeout)
     except (OSError, subprocess.SubprocessError) as error:
