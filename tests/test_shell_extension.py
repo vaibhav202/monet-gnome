@@ -79,13 +79,31 @@ class ShellExtensionTests(unittest.TestCase):
         # Atomic writes replace the stylesheet via rename; watch both event
         # sides so the new file is picked up live.
         self.assertIn("otherFile?.get_basename?.()", script)
-        self.assertIn("names.includes('gnome-shell.css')", script)
+        self.assertIn("this._monitorNames?.includes", script)
         self.assertIn("extension-state-changed", script)
         self.assertIn("user-theme@gnome-shell-extensions.gcampax.github.com", script)
         self.assertIn("GLib.idle_add", script)
         self.assertNotIn("insert_child_at_index", script)
         self.assertNotIn("open-state-changed", script)
         self.assertIn("Main.getThemeStylesheet", script)
+
+    def test_extension_keeps_watching_when_the_theme_directory_appears_late(self) -> None:
+        # If the theme directory did not exist when the extension was enabled
+        # (fresh session before a first apply, or right after a reset), the
+        # extension must watch the themes directory and upgrade its monitor
+        # once the tree appears.  Otherwise later applies rewrite a file that
+        # nothing watches, and because the extension still reports active the
+        # User Themes fallback is skipped — the Shell keeps the old colors.
+        script = shell_extension.extension_js()
+        self.assertIn("_ensureMonitor", script)
+        self.assertIn("['monet-gnome']", script)
+        self.assertIn("['gnome-shell.css']", script)
+        # The re-check happens on every sync, not only at enable().
+        sync_tail = script.split("_sync() {", 1)[1]
+        self.assertIn("this._ensureMonitor()", sync_tail)
+        # Cleanup tears down whichever monitor is active.
+        disable_tail = script.split("disable() {", 1)[1]
+        self.assertIn("this._clearMonitor()", disable_tail)
 
     def test_disable_does_not_clear_another_extensions_stylesheet(self) -> None:
         script = shell_extension.extension_js()
