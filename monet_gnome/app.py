@@ -161,6 +161,30 @@ def _build_preview_worker(
     return palette, warnings
 
 
+def _apply_worker(
+    engine: Engine,
+    config: Config,
+    mode: str,
+    wallpaper: Any,
+    palette: Palette | None,
+    warnings: list[str],
+) -> tuple[Palette, list[str], Any]:
+    """Build the palette (when needed) and apply it. Runs off the main thread."""
+    if palette is None:
+        palette = engine.build_palette(
+            config, mode, wallpaper=wallpaper, warnings=warnings
+        )
+    result = engine.apply(config=config, palette=palette, mode=mode, save=True)
+    # The engine may re-resolve the mode after restoring color-scheme and
+    # rebuild an auto-seeded palette; report what was actually applied.
+    return result.palette or palette, warnings, result
+
+
+def _reset_worker(engine: Engine) -> Any:
+    """Restore the original look. Runs off the main thread."""
+    return engine.reset()
+
+
 def _rgba_from_hex(value: str) -> Gdk.RGBA:
     rgba = Gdk.RGBA()
     try:
@@ -191,6 +215,9 @@ class MonetWindow(Adw.ApplicationWindow):
         self._closed = False
         self._updating = True
         self._rgba_guard = False
+        self._apply_in_flight = False
+        self._reset_in_flight = False
+        self._apply_token = 0
         self._preview_timeout: int | None = None
         self._preview_token = 0
         self._preview_signature: tuple[Any, ...] | None = None
@@ -692,9 +719,13 @@ class MonetWindow(Adw.ApplicationWindow):
         toast.set_timeout(timeout)
         self.toast_overlay.add_toast(toast)
 
-    def _set_busy(self, busy: bool) -> None:
+    def _set_busy(self) -> None:
+        # Applying and resetting run on the preview executor, never on the
+        # main thread; a busy apply also blocks a concurrent reset (and vice
+        # versa) so their config/state writes cannot interleave.
+        busy = self._apply_in_flight or self._reset_in_flight
         self.apply_button.set_sensitive(not busy)
-        self.apply_button.set_label("Applying…" if busy else "Apply")
+        self.apply_button.set_label("Applying…" if self._apply_in_flight else "Apply")
 
     def _softer_engine_label(self, palette: Palette) -> str:
         return "built-in OKLCH engine"
@@ -1012,6 +1043,8 @@ class MonetWindow(Adw.ApplicationWindow):
 
     # -- apply / reset ------------------------------------------------------
     def _on_apply(self, *_args: Any) -> None:
+        if self._closed or self._apply_in_flight or self._reset_in_flight:
+            return
         if self.apply_button.get_sensitive() is False:
             return
         config = copy.copy(self.config)
@@ -1033,43 +1066,53 @@ class MonetWindow(Adw.ApplicationWindow):
         if self._preview_ready and self.preview_palette is not None and self._preview_signature == signature:
             palette = self.preview_palette
             warnings = list(self._preview_warnings)
-        else:
-            # Invalidate in-flight preview work and build synchronously so the
-            # theme reflects exactly what is selected right now.
-            self._preview_token += 1
-            if self._preview_timeout is not None:
-                GLib.source_remove(self._preview_timeout)
-                self._preview_timeout = None
-            self.preview_spinner.stop()
-            self.preview_spinner.set_visible(False)
-            try:
-                palette = self.engine.build_palette(
-                    config, mode, wallpaper=wallpaper, warnings=warnings
-                )
-            except Exception as error:  # noqa: BLE001
-                message = str(error) or type(error).__name__
-                self.warning_label.set_label(f"Could not build a palette: {message}")
-                self.warning_label.set_visible(True)
-                self._toast(f"Could not apply: {message}", timeout=5)
-                return
 
-        self._set_busy(True)
+        # Palette building and Engine.apply both run on the executor: in a
+        # real session either one can block for a long while (wallpaper
+        # extraction, resident-app refresh, the GDM status wait), which used
+        # to freeze the whole app until GNOME offered to force-close it.
+        self._apply_in_flight = True
+        self._apply_token += 1
+        token = self._apply_token
+        self._set_busy()
+        self.warning_label.set_visible(False)
         try:
-            result = self.engine.apply(config=config, palette=palette, mode=mode, save=True)
-        except Exception as error:  # noqa: BLE001
-            self._set_busy(False)
-            self.warning_label.set_label(f"Apply failed: {error}")
-            self.warning_label.set_visible(True)
-            self._toast(f"Apply failed: {error}", timeout=5)
+            future = self._executor.submit(
+                _apply_worker, self.engine, config, mode, wallpaper, palette, warnings
+            )
+        except RuntimeError:
+            self._apply_in_flight = False
+            self._set_busy()
             return
-        self._set_busy(False)
+        future.add_done_callback(
+            lambda result, tok=token, sig=signature, resolved=mode: GLib.idle_add(
+                self._apply_done, tok, sig, resolved, result
+            )
+        )
+
+    def _apply_done(
+        self, token: int, signature: tuple[Any, ...], mode: str, future: Future[Any]
+    ) -> bool:
+        if self._closed or token != self._apply_token:
+            self._apply_in_flight = False
+            return GLib.SOURCE_REMOVE
+        self._apply_in_flight = False
+        self._set_busy()
+        try:
+            palette, warnings, result = future.result()
+        except Exception as error:  # noqa: BLE001
+            message = str(error) or type(error).__name__
+            self.warning_label.set_label(f"Apply failed: {message}")
+            self.warning_label.set_visible(True)
+            self._toast(f"Apply failed: {message}", timeout=5)
+            return GLib.SOURCE_REMOVE
 
         if result.error:
             self.warning_label.set_label(f"Apply failed: {result.error}")
             self.warning_label.set_visible(True)
             self._toast(f"Apply failed: {result.error}", timeout=5)
             self._refresh_status_rows()
-            return
+            return GLib.SOURCE_REMOVE
 
         if palette is not None:
             self._preview_signature = signature
@@ -1097,6 +1140,7 @@ class MonetWindow(Adw.ApplicationWindow):
                 f"Applied with problems: {first.title} — {first.detail}" if first else "Applied with problems",
                 timeout=5,
             )
+        return GLib.SOURCE_REMOVE
 
     def _confirm_reset(self) -> None:
         dialog = Adw.AlertDialog()
@@ -1116,11 +1160,31 @@ class MonetWindow(Adw.ApplicationWindow):
     def _on_reset_response(self, _dialog: Adw.AlertDialog, response: str) -> None:
         if response != "reset":
             return
+        if self._closed or self._apply_in_flight or self._reset_in_flight:
+            return
+        self._reset_in_flight = True
+        self._set_busy()
         try:
-            result = self.engine.reset()
+            future = self._executor.submit(_reset_worker, self.engine)
+        except RuntimeError:
+            self._reset_in_flight = False
+            self._set_busy()
+            return
+        future.add_done_callback(
+            lambda result: GLib.idle_add(self._reset_done, result)
+        )
+
+    def _reset_done(self, future: Future[Any]) -> bool:
+        if self._closed:
+            self._reset_in_flight = False
+            return GLib.SOURCE_REMOVE
+        self._reset_in_flight = False
+        self._set_busy()
+        try:
+            result = future.result()
         except Exception as error:  # noqa: BLE001
             self._toast(f"Reset failed: {error}", timeout=5)
-            return
+            return GLib.SOURCE_REMOVE
         # Reset turns automatic re-theming off (so the daemon cannot undo the
         # reset); reflect that in the switches without re-saving config.
         self._updating = True
@@ -1137,6 +1201,7 @@ class MonetWindow(Adw.ApplicationWindow):
             self._toast("Original look restored · automatic updates are off", timeout=5)
         else:
             self._toast("Original look restored")
+        return GLib.SOURCE_REMOVE
 
     # -- status rows --------------------------------------------------------
     def _refresh_status_rows(self, reports: list[backends.BackendReport] | None = None) -> None:
