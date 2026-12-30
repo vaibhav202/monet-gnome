@@ -174,7 +174,9 @@ def _apply_worker(
         palette = engine.build_palette(
             config, mode, wallpaper=wallpaper, warnings=warnings
         )
-    result = engine.apply(config=config, palette=palette, mode=mode, save=True)
+    # _on_apply already saved the config before queueing this worker; passing
+    # save=False prevents a delayed Apply from overwriting newer settings.
+    result = engine.apply(config=config, palette=palette, mode=mode, save=False)
     # The engine may re-resolve the mode after restoring color-scheme and
     # rebuild an auto-seeded palette; report what was actually applied.
     return result.palette or palette, warnings, result
@@ -217,6 +219,7 @@ class MonetWindow(Adw.ApplicationWindow):
         self._rgba_guard = False
         self._apply_in_flight = False
         self._reset_in_flight = False
+        self._saved_sensitivity: dict[Gtk.Widget, bool] = {}
         self._apply_token = 0
         self._preview_timeout: int | None = None
         self._preview_token = 0
@@ -727,6 +730,35 @@ class MonetWindow(Adw.ApplicationWindow):
         self.apply_button.set_sensitive(not busy)
         self.apply_button.set_label("Applying…" if self._apply_in_flight else "Apply")
 
+    def _set_settings_sensitive(self, sensitive: bool) -> None:
+        """Disable settings controls during Reset (restoring exact sensitivity).
+
+        Reset sets ``auto_apply=False`` on disk immediately, but reloading
+        ``self.config`` only happens when the reset finishes.  Until then, any
+        settings save would write the stale in-memory ``auto_apply=True`` back
+        and let the daemon undo the Reset.
+        """
+        if not sensitive:
+            widgets: list[Gtk.Widget] = [
+                *self._mode_buttons.values(),
+                self.scheme_row,
+                self.seed_button,
+                self.use_wallpaper_button,
+                self.contrast_row,
+                self.accent_folders_row,
+                *self._switch_rows.values(),
+                *self._source_buttons,
+            ]
+            self._saved_sensitivity = {
+                widget: widget.get_sensitive() for widget in widgets
+            }
+            for widget in widgets:
+                widget.set_sensitive(False)
+            return
+        for widget, was_sensitive in self._saved_sensitivity.items():
+            widget.set_sensitive(was_sensitive)
+        self._saved_sensitivity.clear()
+
     def _softer_engine_label(self, palette: Palette) -> str:
         return "built-in OKLCH engine"
 
@@ -738,6 +770,8 @@ class MonetWindow(Adw.ApplicationWindow):
 
     # -- config changes -----------------------------------------------------
     def _commit_config(self, *, refresh_preview: bool = True, preview_now: bool = False) -> None:
+        if self._reset_in_flight:
+            return
         self.config.validate()
         save_config(self.config)
         self._update_row_subtitles()
@@ -773,7 +807,7 @@ class MonetWindow(Adw.ApplicationWindow):
             ):
                 GLib.idle_add(self._restore_mode_selection)
             return
-        if self._updating:
+        if self._updating or self._reset_in_flight:
             return
         if self.config.mode == key:
             return
@@ -794,7 +828,7 @@ class MonetWindow(Adw.ApplicationWindow):
         return GLib.SOURCE_REMOVE
 
     def _on_scheme_changed(self, row: Adw.ComboRow, _pspec: Any) -> None:
-        if self._updating:
+        if self._updating or self._reset_in_flight:
             return
         index = row.get_selected()
         if index >= len(SCHEME_KEYS):
@@ -806,7 +840,7 @@ class MonetWindow(Adw.ApplicationWindow):
         self._commit_config()
 
     def _on_accent_folders_changed(self, row: Adw.SwitchRow, _pspec: Any) -> None:
-        if self._updating:
+        if self._updating or self._reset_in_flight:
             return
         value = bool(row.get_active())
         if value == bool(self.config.accent_folders):
@@ -815,7 +849,7 @@ class MonetWindow(Adw.ApplicationWindow):
         self._commit_config()
 
     def _on_contrast_changed(self, row: Adw.SpinRow, _pspec: Any) -> None:
-        if self._updating:
+        if self._updating or self._reset_in_flight:
             return
         value = round(float(row.get_value()), 2)
         if abs(value - float(self.config.contrast)) < 1e-6:
@@ -824,7 +858,7 @@ class MonetWindow(Adw.ApplicationWindow):
         self._commit_config()
 
     def _on_seed_rgba_changed(self, button: Gtk.ColorDialogButton, _pspec: Any) -> None:
-        if self._updating or self._rgba_guard:
+        if self._updating or self._rgba_guard or self._reset_in_flight:
             return
         value = _hex_from_rgba(button.get_rgba())
         if self.config.seed == value:
@@ -833,13 +867,13 @@ class MonetWindow(Adw.ApplicationWindow):
         self._commit_config(preview_now=True)
 
     def _on_use_wallpaper(self, *_args: Any) -> None:
-        if self.config.seed == "auto":
+        if self._reset_in_flight or self.config.seed == "auto":
             return
         self.config.seed = "auto"
         self._commit_config(preview_now=True)
 
     def _on_switch_changed(self, row: Adw.SwitchRow, _pspec: Any, key: str) -> None:
-        if self._updating:
+        if self._updating or self._reset_in_flight:
             return
         value = bool(row.get_active())
         if getattr(self.config, key) == value:
@@ -850,7 +884,7 @@ class MonetWindow(Adw.ApplicationWindow):
         self._update_row_subtitles()
 
     def _on_source_clicked(self, _button: Gtk.Button, index: int) -> None:
-        if self.config.seed != "auto" or index == self.config.source_index:
+        if self._reset_in_flight or self.config.seed != "auto" or index == self.config.source_index:
             return
         self.config.source_index = index
         self._commit_config()
@@ -1062,6 +1096,7 @@ class MonetWindow(Adw.ApplicationWindow):
             self.warning_label.set_visible(True)
             self._toast(f"Could not apply: {message}", timeout=5)
             return
+        config_snapshot = config.to_dict()
         signature = self._signature_of(config, wallpaper)
         if self._preview_ready and self.preview_palette is not None and self._preview_signature == signature:
             palette = self.preview_palette
@@ -1085,13 +1120,13 @@ class MonetWindow(Adw.ApplicationWindow):
             self._set_busy()
             return
         future.add_done_callback(
-            lambda result, tok=token, sig=signature, resolved=mode: GLib.idle_add(
-                self._apply_done, tok, sig, resolved, result
+            lambda result, tok=token, snap=config_snapshot, resolved=mode: GLib.idle_add(
+                self._apply_done, tok, snap, resolved, result
             )
         )
 
     def _apply_done(
-        self, token: int, signature: tuple[Any, ...], mode: str, future: Future[Any]
+        self, token: int, config_snapshot: dict[str, Any], mode: str, future: Future[Any]
     ) -> bool:
         if self._closed or token != self._apply_token:
             self._apply_in_flight = False
@@ -1114,8 +1149,15 @@ class MonetWindow(Adw.ApplicationWindow):
             self._refresh_status_rows()
             return GLib.SOURCE_REMOVE
 
-        if palette is not None:
-            self._preview_signature = signature
+        if self.config.to_dict() != config_snapshot:
+            # The user changed settings while Apply was in flight; keep their
+            # newer choices and rebuild the preview from them instead of
+            # presenting a palette from the older settings.
+            self._refresh_preview(immediate=True)
+        elif palette is not None:
+            self._preview_signature = self._signature_of(
+                self.config, self.engine.wallpaper_for(self.config, mode)
+            )
             self._preview_ready = True
             self.preview_palette = palette
             self._preview_warnings = list(warnings)
@@ -1164,11 +1206,13 @@ class MonetWindow(Adw.ApplicationWindow):
             return
         self._reset_in_flight = True
         self._set_busy()
+        self._set_settings_sensitive(False)
         try:
             future = self._executor.submit(_reset_worker, self.engine)
         except RuntimeError:
             self._reset_in_flight = False
             self._set_busy()
+            self._set_settings_sensitive(True)
             return
         future.add_done_callback(
             lambda result: GLib.idle_add(self._reset_done, result)
@@ -1180,6 +1224,7 @@ class MonetWindow(Adw.ApplicationWindow):
             return GLib.SOURCE_REMOVE
         self._reset_in_flight = False
         self._set_busy()
+        self._set_settings_sensitive(True)
         try:
             result = future.result()
         except Exception as error:  # noqa: BLE001
