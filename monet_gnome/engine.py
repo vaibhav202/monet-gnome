@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import datetime as _dt
+import fcntl
 import os
 import threading
+import time
 import urllib.parse
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 from . import extract, gsettings, paths
 from .paths import VERSION
@@ -27,6 +30,41 @@ BACKGROUND_SCHEMA = "org.gnome.desktop.background"
 _SOURCE_COLOR_CACHE: dict[tuple[str, int, int], list[str]] = {}
 _SOURCE_COLOR_LOCK = threading.Lock()
 _SOURCE_COLOR_CACHE_LIMIT = 16
+
+# The GUI, CLI and background daemon all call Engine.apply/reset.  GDM sync
+# uses one shared status file keyed by content hash, so two overlapping applies
+# overwrite each other's status and wait out GDM_SYNC_TIMEOUT (60 s).  An
+# advisory flock serializes them across processes.
+APPLY_LOCK_TIMEOUT = 45.0
+
+
+class ApplyLockError(RuntimeError):
+    """Another Monet apply or reset is still in progress."""
+
+
+@contextmanager
+def _apply_lock(timeout: float = APPLY_LOCK_TIMEOUT) -> Iterator[None]:
+    paths.ensure_directories()
+    lock_path = paths.STATE_DIR / "apply.lock"
+    descriptor = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise ApplyLockError(
+                        "another Monet apply is still running"
+                    ) from None
+                time.sleep(0.05)
+        try:
+            yield
+        finally:
+            fcntl.flock(descriptor, fcntl.LOCK_UN)
+    finally:
+        os.close(descriptor)
 
 
 def clear_source_color_cache() -> None:
@@ -123,6 +161,7 @@ class ApplyResult:
     timestamp: str = ""
     warnings: list[str] = field(default_factory=list)
     error: str = ""
+    skipped: bool = False
 
     @property
     def ok(self) -> bool:
@@ -133,6 +172,7 @@ class ApplyResult:
             "ok": self.ok,
             "mode": self.mode,
             "dry_run": self.dry_run,
+            "skipped": self.skipped,
             "timestamp": self.timestamp,
             "error": self.error,
             "warnings": list(self.warnings),
@@ -208,11 +248,15 @@ class Engine:
                 return candidate
         return gnome_wallpaper(mode)
 
-    def _apply_mode_setting(self, config: Config, mode: str, state: State) -> None:
-        """For explicit light/dark modes keep GNOME's color-scheme in sync."""
+    def _apply_mode_setting(self, config: Config, mode: str, state: State) -> bool:
+        """For explicit light/dark modes keep GNOME's color-scheme in sync.
+
+        Returns True when auto mode restored a previously remembered
+        color-scheme (so the caller can re-resolve the active mode).
+        """
         key = "color-scheme"
         if not gsettings.has_key(INTERFACE_SCHEMA, key):
-            return
+            return False
         if config.mode == "auto":
             # In auto mode Monet follows the system's light/dark preference.
             # If an explicit light/dark apply previously saved the original
@@ -224,13 +268,15 @@ class Engine:
                 original = state.data["original"].pop(key)
                 if isinstance(original, str) and original:
                     gsettings.set_string(INTERFACE_SCHEMA, key, original)
-                state.save()
-            return
+                    state.save()
+                    return True
+            return False
         target = "prefer-dark" if mode == "dark" else "default"
         current = gsettings.get_string(INTERFACE_SCHEMA, key, "default")
         state.remember_original(key, current)
         if current != target:
             gsettings.set_string(INTERFACE_SCHEMA, key, target)
+        return False
 
     def apply(
         self,
@@ -240,134 +286,188 @@ class Engine:
         palette: Palette | None = None,
         mode: str | None = None,
         save: bool = False,
+        coalesce: bool = False,
     ) -> ApplyResult:
-        config = config or load_config()
-        state = State()
-        timestamp = _dt.datetime.now().isoformat(timespec="seconds")
+        # For automatic (daemon) applies, remember the mode that triggered this
+        # request before waiting on the cross-process lock.
+        requested_mode: str | None = None
+        if coalesce and not dry_run:
+            config = config or load_config()
+            if config.mode == "auto":
+                requested_mode = resolve_mode(config)
 
-        if palette is None:
-            mode = mode or resolve_mode(config)
-            warnings: list[str] = []
-            try:
-                palette = self.build_palette(config, mode, warnings=warnings)
-            except PaletteError as error:
-                return ApplyResult(
-                    mode=mode or detect_system_mode(),
-                    palette=None,
-                    dry_run=dry_run,
-                    timestamp=timestamp,
-                    error=str(error),
+        with _apply_lock():
+            config = config or load_config()
+            state = State()
+            timestamp = _dt.datetime.now().isoformat(timespec="seconds")
+
+            if config.mode == "auto" and not dry_run:
+                # Re-read the system light/dark preference *after* acquiring
+                # the lock: rapid quick-settings toggles can change it while
+                # this apply waits behind another one's GDM sync.
+                latest_mode = resolve_mode(config)
+                if (
+                    coalesce
+                    and requested_mode is not None
+                    and latest_mode != requested_mode
+                ):
+                    return ApplyResult(
+                        mode=latest_mode,
+                        palette=None,
+                        dry_run=dry_run,
+                        timestamp=timestamp,
+                        warnings=["skipped stale system mode change"],
+                        skipped=True,
+                    )
+                if mode is None or mode != latest_mode:
+                    mode = latest_mode
+                    # A palette resolved before the lock may come from the
+                    # old mode's wallpaper; rebuild it for the latest mode.
+                    if palette is not None and config.seed == "auto":
+                        palette = None
+
+            if palette is None:
+                mode = mode or resolve_mode(config)
+                warnings: list[str] = []
+                try:
+                    palette = self.build_palette(config, mode, warnings=warnings)
+                except PaletteError as error:
+                    return ApplyResult(
+                        mode=mode or detect_system_mode(),
+                        palette=None,
+                        dry_run=dry_run,
+                        timestamp=timestamp,
+                        error=str(error),
+                    )
+            else:
+                mode = mode or resolve_mode(config)
+                warnings = []
+
+            if save and not dry_run:
+                # The on-disk config is watched by the daemon; keep the derived
+                # last_* fields empty so saving can never trigger re-apply loops.
+                disk_config = Config(
+                    **{**config.to_dict(), "last_seed": "", "last_mode": ""}
                 )
-        else:
-            mode = mode or resolve_mode(config)
-            warnings = []
+                save_config(disk_config)
 
-        if save and not dry_run:
-            # The on-disk config is watched by the daemon; keep the derived
-            # last_* fields empty so saving can never trigger re-apply loops.
-            disk_config = Config(
-                **{**config.to_dict(), "last_seed": "", "last_mode": ""}
+            if not dry_run:
+                restored = self._apply_mode_setting(config, mode, state)
+                if restored and config.mode == "auto":
+                    # The restore just flipped the system light/dark preference;
+                    # the mode resolved before that is now stale (e.g. light while
+                    # the restored scheme is prefer-dark).  Re-resolve so this
+                    # apply themes for the mode the user actually ends up with.
+                    new_mode = resolve_mode(config)
+                    if new_mode != mode:
+                        mode = new_mode
+                        if palette is not None and config.seed == "auto":
+                            try:
+                                palette = self.build_palette(
+                                    config,
+                                    mode,
+                                    wallpaper=self._wallpaper_for(config, mode),
+                                    warnings=warnings,
+                                )
+                            except PaletteError:
+                                pass  # keep the previous palette rather than fail
+
+            wallpaper_path = self._wallpaper_for(config, mode)
+            context = ApplyContext(
+                palette=palette,
+                mode=mode,
+                config=config,
+                state=state,
+                dry_run=dry_run,
+                wallpaper=wallpaper_path,
             )
-            save_config(disk_config)
+            reports: list[BackendReport] = []
+            for backend in BACKENDS:
+                try:
+                    reports.append(backend.apply(context))
+                except Exception as error:  # noqa: BLE001 - one failing backend must not stop the rest
+                    reports.append(
+                        BackendReport(backend.key, backend.title, "error", f"{type(error).__name__}: {error}")
+                    )
 
-        if not dry_run:
-            self._apply_mode_setting(config, mode, state)
-
-        wallpaper_path = self._wallpaper_for(config, mode)
-        context = ApplyContext(
-            palette=palette,
-            mode=mode,
-            config=config,
-            state=state,
-            dry_run=dry_run,
-            wallpaper=wallpaper_path,
-        )
-        reports: list[BackendReport] = []
-        for backend in BACKENDS:
-            try:
-                reports.append(backend.apply(context))
-            except Exception as error:  # noqa: BLE001 - one failing backend must not stop the rest
-                reports.append(
-                    BackendReport(backend.key, backend.title, "error", f"{type(error).__name__}: {error}")
-                )
-
-        result = ApplyResult(
-            mode=mode,
-            palette=palette,
-            reports=reports,
-            dry_run=dry_run,
-            timestamp=timestamp,
-            warnings=warnings,
-        )
-        if not dry_run:
-            last: dict[str, Any] = {
-                "timestamp": timestamp,
-                "mode": mode,
-                "scheme": palette.scheme,
-                "scheme_label": palette.scheme_label,
-                "seed": palette.seed,
-                "engine": palette.engine,
-                "source_index": palette.source_index,
-                "source_colors": list(palette.source_colors),
-                "ok": result.ok,
-                "warnings": list(warnings),
-                "backends": [report.to_dict() for report in reports],
-            }
-            state.data["last"] = last
-            state.save()
-            config.last_seed = palette.seed
-            config.last_mode = mode
-        return result
+            result = ApplyResult(
+                mode=mode,
+                palette=palette,
+                reports=reports,
+                dry_run=dry_run,
+                timestamp=timestamp,
+                warnings=warnings,
+            )
+            if not dry_run:
+                last: dict[str, Any] = {
+                    "timestamp": timestamp,
+                    "mode": mode,
+                    "scheme": palette.scheme,
+                    "scheme_label": palette.scheme_label,
+                    "seed": palette.seed,
+                    "engine": palette.engine,
+                    "source_index": palette.source_index,
+                    "source_colors": list(palette.source_colors),
+                    "ok": result.ok,
+                    "warnings": list(warnings),
+                    "backends": [report.to_dict() for report in reports],
+                }
+                state.data["last"] = last
+                state.save()
+                config.last_seed = palette.seed
+                config.last_mode = mode
+            return result
 
     # -- reset --------------------------------------------------------------
     def reset(self, *, dry_run: bool = False) -> ApplyResult:
-        state = State()
-        config = load_config()
-        timestamp = _dt.datetime.now().isoformat(timespec="seconds")
-        if not dry_run and config.auto_apply:
-            # Reset must win over the running daemon: it re-applies whenever
-            # it notices our dconf restores (icon theme, fonts) or the
-            # config.json rewrite, which used to silently undo the reset.
-            # Turn automatic re-theming off first so every change the daemon
-            # saw during the reset is ignored; the CLI and GUI say so.
-            config.auto_apply = False
-            save_config(config)
-        reports: list[BackendReport] = []
-        for backend in reversed(BACKENDS):
-            try:
-                reports.append(backend.reset(state, dry_run=dry_run))
-            except Exception as error:  # noqa: BLE001
-                reports.append(
-                    BackendReport(backend.key, backend.title, "error", f"{type(error).__name__}: {error}")
-                )
+        with _apply_lock():
+            state = State()
+            config = load_config()
+            timestamp = _dt.datetime.now().isoformat(timespec="seconds")
+            if not dry_run and config.auto_apply:
+                # Reset must win over the running daemon: it re-applies whenever
+                # it notices our dconf restores (icon theme, fonts) or the
+                # config.json rewrite, which used to silently undo the reset.
+                # Turn automatic re-theming off first so every change the daemon
+                # saw during the reset is ignored; the CLI and GUI say so.
+                config.auto_apply = False
+                save_config(config)
+            reports: list[BackendReport] = []
+            for backend in reversed(BACKENDS):
+                try:
+                    reports.append(backend.reset(state, dry_run=dry_run))
+                except Exception as error:  # noqa: BLE001
+                    reports.append(
+                        BackendReport(backend.key, backend.title, "error", f"{type(error).__name__}: {error}")
+                    )
 
-        if not dry_run:
-            # Restore color-scheme changed for explicit light/dark mode.
-            original = state.data["original"].pop("color-scheme", None)
-            if isinstance(original, str) and original and gsettings.has_key(INTERFACE_SCHEMA, "color-scheme"):
-                gsettings.set_string(INTERFACE_SCHEMA, "color-scheme", original)
-            state.restore_files()
-            state.data["original"] = {}
-            state.data["last"] = {
-                "timestamp": timestamp,
-                "mode": resolve_mode(config),
-                "seed": "",
-                "engine": None,
-                "scheme": None,
-                "ok": all(report.ok for report in reports),
-                "reset": True,
-            }
-            state.save()
-            # Do not rewrite config.json here: the daemon watches it for
-            # preference changes and would immediately re-apply the theme.
+            if not dry_run:
+                # Restore color-scheme changed for explicit light/dark mode.
+                original = state.data["original"].pop("color-scheme", None)
+                if isinstance(original, str) and original and gsettings.has_key(INTERFACE_SCHEMA, "color-scheme"):
+                    gsettings.set_string(INTERFACE_SCHEMA, "color-scheme", original)
+                state.restore_files()
+                state.data["original"] = {}
+                state.data["last"] = {
+                    "timestamp": timestamp,
+                    "mode": resolve_mode(config),
+                    "seed": "",
+                    "engine": None,
+                    "scheme": None,
+                    "ok": all(report.ok for report in reports),
+                    "reset": True,
+                }
+                state.save()
+                # Do not rewrite config.json here: the daemon watches it for
+                # preference changes and would immediately re-apply the theme.
 
-        return ApplyResult(
-            mode=resolve_mode(config),
-            palette=None,
-            reports=reports,
-            dry_run=dry_run,
-            timestamp=timestamp,
-        )
+            return ApplyResult(
+                mode=resolve_mode(config),
+                palette=None,
+                reports=reports,
+                dry_run=dry_run,
+                timestamp=timestamp,
+            )
 
     # -- status -------------------------------------------------------------
     def status(self) -> dict[str, Any]:
