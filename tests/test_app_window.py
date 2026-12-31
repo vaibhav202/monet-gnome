@@ -63,7 +63,7 @@ class AppWindowApplyTests(unittest.TestCase):
         is_running_patch.start()
         self.addCleanup(is_running_patch.stop)
 
-        save_config(Config(seed="#3584e4", mode="light", auto_apply=False))
+        save_config(Config(seed="#3584e4", auto_apply=False))
         try:
             self.app = _make_application()
             self.window = MonetWindow(self.app)

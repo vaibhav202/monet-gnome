@@ -43,7 +43,6 @@ class CliTests(unittest.TestCase):
             "preview",
             "--seed", "#3584e4",
             "--scheme", "expressive",
-            "--mode", "dark",
             "--json",
         )
         self.assertEqual(code, 0, err)
@@ -59,14 +58,12 @@ class CliTests(unittest.TestCase):
             "apply",
             "--seed", "#3584e4",
             "--scheme", "expressive",
-            "--mode", "dark",
             "--no-apply-flatpak",
             "--json",
         )
         self.assertEqual(code, 0, err)
         result = json.loads(out)
         self.assertTrue(result["ok"])
-        self.assertEqual(result["mode"], "dark")
         self.assertEqual(result["palette"]["scheme"], "expressive")
         statuses = {report["key"]: report["status"] for report in result["backends"]}
         self.assertEqual(statuses["gtk4"], "applied")
@@ -104,7 +101,6 @@ class CliTests(unittest.TestCase):
         code, out, err = invoke(
             "set",
             "scheme=rainbow",
-            "mode=light",
             "apply_flatpak=true",
             "apply_shell=false",
             "contrast=0.25",
@@ -115,7 +111,6 @@ class CliTests(unittest.TestCase):
 
         config = load_config()
         self.assertEqual(config.scheme, "rainbow")
-        self.assertEqual(config.mode, "light")
         self.assertTrue(config.apply_flatpak)
         self.assertFalse(config.apply_shell)
         self.assertAlmostEqual(config.contrast, 0.25)
@@ -124,7 +119,6 @@ class CliTests(unittest.TestCase):
         self.assertEqual(code, 0, err)
         data = json.loads(out)
         self.assertEqual(data["scheme"], "rainbow")
-        self.assertEqual(data["mode"], "light")
         self.assertFalse(data["apply_shell"])
         self.assertEqual(data["last_seed"], "")
         self.assertEqual(data["last_mode"], "")

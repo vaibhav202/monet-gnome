@@ -100,27 +100,28 @@ class WatcherMonitorTests(unittest.TestCase):
         self.assertLess(watcher.MODE_DEBOUNCE_MS, watcher.DEBOUNCE_MS)
         self.reasons.clear()
         self.delays.clear()
-        update_config(mode="dark")
+        # Config.mode no longer exists; color scheme changes always schedule
+        update_config(scheme="rainbow")  # any config change
         self.watcher._on_color_scheme()
-        self.assertEqual(self.reasons, [])
+        self.assertEqual(self.reasons, ["system light/dark mode changed"])
 
         self.watcher._on_wallpaper_uri()
-        self.assertEqual(self.reasons, ["wallpaper setting changed"])
-        self.assertEqual(self.delays, [watcher.DEBOUNCE_MS])
+        self.assertEqual(self.reasons, ["system light/dark mode changed", "wallpaper setting changed"])
+        self.assertEqual(self.delays, [watcher.MODE_DEBOUNCE_MS, watcher.DEBOUNCE_MS])
         self.reasons.clear()
         self.delays.clear()
-        update_config(seed="#ff5500")
+        update_config(seed="auto")
         self.watcher._on_wallpaper_uri()
-        self.assertEqual(self.reasons, [])
+        self.assertEqual(self.reasons, ["wallpaper setting changed"])
 
-    def test_mode_only_config_change_uses_short_debounce(self) -> None:
-        save_config(Config(mode="auto", scheme="tonal-spot", seed="#3584e4"))
+    def test_scheme_only_config_change_uses_short_debounce(self) -> None:
+        save_config(Config(scheme="tonal-spot", seed="#3584e4"))
         self.watcher._config_snapshot = Config(
-            mode="auto", scheme="tonal-spot", seed="#3584e4"
+            scheme="tonal-spot", seed="#3584e4"
         ).to_dict()
         target = Gio.File.new_for_path(str(paths.CONFIG_FILE))
 
-        update_config(mode="dark")
+        update_config(scheme="expressive")  # scheme change only
         self.watcher._on_config_changed(
             None, target, None, Gio.FileMonitorEvent.CHANGED
         )
@@ -135,11 +136,11 @@ class WatcherMonitorTests(unittest.TestCase):
 
         self.reasons.clear()
         self.delays.clear()
-        update_config(mode="light", scheme="rainbow")
+        update_config(scheme="rainbow")  # scheme change only
         self.watcher._on_config_changed(
             None, target, None, Gio.FileMonitorEvent.CHANGED
         )
-        self.assertEqual(self.delays, [watcher.DEBOUNCE_MS])
+        self.assertEqual(self.delays, [watcher.MODE_DEBOUNCE_MS])
 
         # _run_pending accepts the new configuration as the baseline.
         self.watcher._pending_reason = "configuration changed"

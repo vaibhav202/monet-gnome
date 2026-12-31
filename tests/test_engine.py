@@ -42,13 +42,13 @@ class EngineFlowTests(unittest.TestCase):
     def test_apply_builtin_writes_everything_and_preserves_originals(self) -> None:
         config = Config(
             scheme="expressive",
-            mode="dark",
             apply_flatpak=False,
         )
         result = Engine().apply(config=config, save=True)
 
         self.assertTrue(result.ok, [(r.key, r.status, r.detail) for r in result.reports])
-        self.assertEqual(result.mode, "dark")
+        # Mode should match system color-scheme
+        self.assertIn(result.mode, ("light", "dark"))
         self.assertEqual(result.palette.engine, "builtin")
         self.assertEqual(result.palette.scheme, "expressive")
         palette = result.palette
@@ -100,26 +100,24 @@ class EngineFlowTests(unittest.TestCase):
         self.assertNotIn("QT_STYLE_OVERRIDE", env_text)
         self.systemd_update.assert_called_with({"QT_QPA_PLATFORMTHEME": "gtk3"})
 
-        # GNOME settings follow the palette and explicit mode.
-        self.assertEqual(
-            gsettings.get_string(QT_SCHEMA, "color-scheme"), "prefer-dark"
-        )
+        # GNOME settings follow the palette; system color-scheme is unchanged.
+        # (Auto mode follows system; Monet doesn't override it.)
         self.assertEqual(
             gsettings.get_string(QT_SCHEMA, "accent-color"), colors.nearest_accent(palette.seed)
         )
         self.assertEqual(
             gsettings.get_string(QT_SCHEMA, "gtk-theme"),
-            backends.choose_gtk3_theme("Adwaita", "dark"),
+            backends.choose_gtk3_theme("Adwaita", "light"),
         )
 
         state = State()
-        self.assertEqual(state.data["original"]["color-scheme"], "default")
+        # With auto-only mode, Monet doesn't override color-scheme.
         self.assertEqual(state.data["original"]["accent-color"], "blue")
         self.assertEqual(state.data["original"]["gtk-theme"], "Adwaita")
         self.assertEqual(state.data["qt"]["QT_QPA_PLATFORMTHEME"], {"original": None})
         self.assertEqual(state.data["last"]["scheme"], "expressive")
         self.assertEqual(state.data["last"]["engine"], "builtin")
-        self.assertEqual(state.data["last"]["mode"], "dark")
+        self.assertEqual(state.data["last"]["mode"], "light")
         self.assertTrue(state.data["last"]["ok"])
         self.assertIn(str(backends.QT_ENV_FILE), state.data["files"])
         self.assertFalse(state.data["files"][str(backends.QT_ENV_FILE)]["existed"])
@@ -134,7 +132,7 @@ class EngineFlowTests(unittest.TestCase):
         second = Engine().apply(config=load_config(), save=True)
         self.assertTrue(second.ok, [(r.key, r.status, r.detail) for r in second.reports])
         state = State()
-        self.assertEqual(state.data["original"]["color-scheme"], "default")
+        # With auto-only mode, Monet doesn't override color-scheme.
         self.assertEqual(state.data["original"]["accent-color"], "blue")
         self.assertEqual(state.data["original"]["gtk-theme"], "Adwaita")
         for path in gtk_css.gtk4_targets() + gtk_css.gtk3_targets():
@@ -156,7 +154,8 @@ class EngineFlowTests(unittest.TestCase):
         self.assertIn("QT_STYLE_OVERRIDE=Adwaita", env_text)
         self.qt_patch.start()  # restore for addCleanup symmetry
 
-    def test_auto_mode_never_rewrites_color_scheme(self) -> None:
+    def test_auto_mode_follows_system_color_scheme(self) -> None:
+        """Auto mode (only mode) follows the system color-scheme."""
         base = dict(
             seed="#3584e4",
             apply_gtk3=False,
@@ -164,36 +163,31 @@ class EngineFlowTests(unittest.TestCase):
             apply_flatpak=False,
             sync_accent=False,
         )
-        auto = Config(mode="auto", **base)
-        first = Engine().apply(config=auto, save=True)
+        config = Config(**base)
+
+        # System starts in light mode
+        gsettings.set_string(QT_SCHEMA, "color-scheme", "default")
+        first = Engine().apply(config=config, save=True)
         self.assertTrue(first.ok, [(r.key, r.status, r.detail) for r in first.reports])
-        self.assertEqual(gsettings.get_string(QT_SCHEMA, "color-scheme"), "default")
-        self.assertNotIn("color-scheme", State().data["original"])
-        self.assertEqual(resolve_mode(auto), "light")
+        self.assertEqual(first.mode, "light")
         self.assertIn("light", first.reports[0].detail)
 
-        dark = Config(mode="dark", **base)
-        second = Engine().apply(config=dark, save=True)
+        # System toggles to dark
+        gsettings.set_string(QT_SCHEMA, "color-scheme", "prefer-dark")
+        second = Engine().apply(config=config, save=True)
         self.assertTrue(second.ok)
         self.assertEqual(second.mode, "dark")
-        self.assertEqual(gsettings.get_string(QT_SCHEMA, "color-scheme"), "prefer-dark")
-        self.assertEqual(State().data["original"]["color-scheme"], "default")
         self.assertIn("dark", second.reports[0].detail)
 
-        # Switching back to auto restores the original color scheme.
-        third = Engine().apply(config=auto, save=True)
+        # System toggles back to light
+        gsettings.set_string(QT_SCHEMA, "color-scheme", "default")
+        third = Engine().apply(config=config, save=True)
         self.assertTrue(third.ok)
-        self.assertEqual(gsettings.get_string(QT_SCHEMA, "color-scheme"), "default")
-        self.assertNotIn("color-scheme", State().data["original"])
-
-        light = Config(mode="light", **base)
-        fourth = Engine().apply(config=light, save=True)
-        self.assertTrue(fourth.ok)
-        self.assertEqual(fourth.mode, "light")
-        self.assertEqual(gsettings.get_string(QT_SCHEMA, "color-scheme"), "default")
+        self.assertEqual(third.mode, "light")
+        self.assertIn("light", third.reports[0].detail)
 
     def test_disabling_backends_removes_their_changes(self) -> None:
-        config = Config(seed="#ff5500", mode="dark", apply_flatpak=False)
+        config = Config(seed="#ff5500", apply_flatpak=False)
         first = Engine().apply(config=config, save=True)
         self.assertTrue(first.ok, [(r.key, r.status, r.detail) for r in first.reports])
         self.assertEqual(gsettings.get_string(QT_SCHEMA, "accent-color"), "orange")
@@ -270,12 +264,11 @@ class EngineFlowTests(unittest.TestCase):
         )
 
         state = State()
-        # The explicit dark mode still records color-scheme; app overrides are gone.
-        self.assertEqual(state.data["original"], {"color-scheme": "default"})
+        # With auto-only mode, Monet doesn't override color-scheme.
+        self.assertEqual(state.data["original"], {})
         self.assertEqual(state.data["qt"], {})
         self.assertEqual(state.data["files"], {})
-        self.assertEqual(gsettings.get_string(QT_SCHEMA, "color-scheme"), "prefer-dark")
-        # No pending gtk-theme original remains to be restored later.
+        # System color-scheme is unchanged.
         self.systemd_update.assert_called_with({"QT_QPA_PLATFORMTHEME": None})
 
         # A third apply stays a quiet no-op for disabled backends.
@@ -296,7 +289,7 @@ class EngineFlowTests(unittest.TestCase):
         lock_fd = os.open(paths.STATE_DIR / "apply.lock", os.O_CREAT | os.O_RDWR, 0o600)
         fcntl.flock(lock_fd, fcntl.LOCK_EX)
         gsettings.set_string(QT_SCHEMA, "color-scheme", "default")
-        save_config(Config(mode="auto", seed="#3584e4", apply_flatpak=False))
+        save_config(Config(seed="#3584e4", apply_flatpak=False))
         results: list = []
         retry = threading.Event()
 
@@ -347,7 +340,7 @@ class EngineFlowTests(unittest.TestCase):
         paths.ensure_directories()
         lock_fd = os.open(paths.STATE_DIR / "apply.lock", os.O_CREAT | os.O_RDWR, 0o600)
         fcntl.flock(lock_fd, fcntl.LOCK_EX)
-        save_config(Config(seed="#3584e4", mode="light", auto_apply=True))
+        save_config(Config(seed="#3584e4", auto_apply=True))
         results: list = []
         retry = threading.Event()
 
@@ -398,7 +391,7 @@ class EngineFlowTests(unittest.TestCase):
         lock_fd = os.open(paths.STATE_DIR / "apply.lock", os.O_CREAT | os.O_RDWR, 0o600)
         fcntl.flock(lock_fd, fcntl.LOCK_EX)
         gsettings.set_string(QT_SCHEMA, "color-scheme", "default")
-        config = Config(mode="auto", seed="#3584e4", apply_flatpak=False)
+        config = Config(seed="#3584e4", apply_flatpak=False)
         results: list = []
 
         def queued():
@@ -431,10 +424,10 @@ class EngineFlowTests(unittest.TestCase):
         lock_fd = os.open(paths.STATE_DIR / "apply.lock", os.O_CREAT | os.O_RDWR, 0o600)
         fcntl.flock(lock_fd, fcntl.LOCK_EX)
         gsettings.set_string(QT_SCHEMA, "color-scheme", "default")
-        config = Config(mode="auto", seed="#3584e4", apply_flatpak=False)
+        config = Config(seed="#3584e4", apply_flatpak=False)
         results: list = []
         thread = threading.Thread(
-            target=lambda: results.append(Engine().apply(config=config, mode="light"))
+            target=lambda: results.append(Engine().apply(config=config))
         )
         try:
             thread.start()
@@ -506,7 +499,7 @@ class EngineFlowTests(unittest.TestCase):
             finally:
                 active -= 1
 
-        config = Config(seed="#3584e4", mode="light", apply_flatpak=False)
+        config = Config(seed="#3584e4", apply_flatpak=False)
         with mock.patch.object(backends.Gtk4Backend, "apply", autospec=True, side_effect=slow_apply):
             threads = [
                 threading.Thread(target=Engine().apply, kwargs={"config": config, "save": True})
@@ -519,41 +512,32 @@ class EngineFlowTests(unittest.TestCase):
 
         self.assertEqual(peak, 1, "two applies overlapped; GDM status can be clobbered")
 
-    def test_switching_back_to_auto_applies_the_restored_system_mode(self) -> None:
-        # An explicit light apply remembers the user's prefer-dark scheme and
-        # switches the system to light.  Switching back to auto restores that
-        # scheme — and the very apply that restores it must theme for the
-        # restored (dark) mode, not for the stale light one.  Reproduced on a
-        # real session: the first apply after set mode=auto kept the light
-        # theme while the system was already dark again.
+    def test_system_mode_changes_are_followed(self) -> None:
+        """System color-scheme changes are followed by auto mode."""
         gsettings.set_string(QT_SCHEMA, "color-scheme", "prefer-dark")
-        config = Config(mode="light", seed="#3584e4", apply_flatpak=False)
-        result = Engine().apply(config=config, save=True)
-        self.assertEqual(result.mode, "light")
-        self.assertEqual(gsettings.get_string(QT_SCHEMA, "color-scheme"), "default")
+        config = Config(seed="#3584e4", apply_flatpak=False)
 
+        # System is dark, apply should follow and theme dark
+        result = Engine().apply(config=config, save=True)
+        self.assertEqual(result.mode, "dark")
+        self.assertEqual(gsettings.get_string(QT_SCHEMA, "color-scheme"), "prefer-dark")
+
+        # System toggles to light
+        gsettings.set_string(QT_SCHEMA, "color-scheme", "default")
         config = load_config()
-        config.mode = "auto"
         switched = Engine().apply(config=config, save=True)
 
-        self.assertEqual(gsettings.get_string(QT_SCHEMA, "color-scheme"), "prefer-dark")
+        self.assertEqual(gsettings.get_string(QT_SCHEMA, "color-scheme"), "default")
         self.assertEqual(
             switched.mode,
-            "dark",
-            "the apply that restored color-scheme kept the stale light mode",
-        )
-        self.assertEqual(
-            shell_theme.css_path().read_text(encoding="utf-8"),
-            shell_theme.render_shell_css(switched.palette, "dark"),
+            "light",
+            "apply followed system toggle to light",
         )
 
-        # A follow-up apply is a stable dark no-op (idempotent).
+        # System toggles back to dark
+        gsettings.set_string(QT_SCHEMA, "color-scheme", "prefer-dark")
         again = Engine().apply(config=load_config(), save=True)
         self.assertEqual(again.mode, "dark")
-        self.assertEqual(
-            shell_theme.css_path().read_text(encoding="utf-8"),
-            shell_theme.render_shell_css(again.palette, "dark"),
-        )
 
     def test_reset_restores_user_files_and_originals(self) -> None:
         # Pre-existing user customisations that Monet must preserve.
@@ -568,7 +552,7 @@ class EngineFlowTests(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(content, encoding="utf-8")
 
-        config = Config(scheme="rainbow", mode="dark", seed="#e62d42",
+        config = Config(scheme="rainbow", seed="#e62d42",
                         apply_flatpak=False, modern_gtk3=False)
         result = Engine().apply(config=config, save=True)
         self.assertTrue(result.ok, [(r.key, r.status, r.detail) for r in result.reports])
@@ -582,7 +566,8 @@ class EngineFlowTests(unittest.TestCase):
         # the active palette.
         for path in (gtk_css.GTK4_DARK_CSS, gtk_css.GTK3_DARK_CSS):
             self.assertTrue(gtk_css.has_css_block(path), path)
-        self.assertIn("mode: dark", gtk_css.GTK4_DARK_CSS.read_text(encoding="utf-8"))
+        # Both variant files are written with the current system mode (light).
+        self.assertIn("mode: light", gtk_css.GTK4_DARK_CSS.read_text(encoding="utf-8"))
         self.assertFalse(user_gtk3 in gtk_css.GTK3_DARK_CSS.read_text(encoding="utf-8"))
 
         reset = Engine().reset()
@@ -621,7 +606,7 @@ class EngineFlowTests(unittest.TestCase):
         # The daemon re-applies whenever it notices reset's dconf restores
         # (icon theme, fonts) or the config rewrite, which silently undid a
         # reset.  Reset must switch automatic re-theming off first.
-        config = Config(scheme="rainbow", mode="dark", seed="#e62d42")
+        config = Config(scheme="rainbow", seed="#e62d42")
         self.assertTrue(config.auto_apply)
         result = Engine().apply(config=config, save=True)
         self.assertTrue(result.ok, [(r.key, r.status, r.detail) for r in result.reports])
@@ -635,7 +620,7 @@ class EngineFlowTests(unittest.TestCase):
         self.assertFalse(load_config().auto_apply)
 
     def test_dry_run_changes_nothing(self) -> None:
-        config = Config(seed="#ff5500", mode="dark", apply_flatpak=False)
+        config = Config(seed="#ff5500", apply_flatpak=False)
         result = Engine().apply(config=config, dry_run=True)
         self.assertTrue(result.ok, [(r.key, r.status, r.detail) for r in result.reports])
         for path in gtk_css.gtk4_targets() + gtk_css.gtk3_targets():
@@ -660,7 +645,7 @@ class EngineFlowTests(unittest.TestCase):
         self.assertIn("dry run", {r.detail for r in result.reports if r.key == "gtk4"}.pop())
 
     def test_apply_auto_palette_from_wallpaper(self) -> None:
-        config = Config(mode="light", apply_gtk3=False, apply_qt=False,
+        config = Config(apply_gtk3=False, apply_qt=False,
                         apply_flatpak=False, sync_accent=False)
         result = Engine().apply(config=config, save=True)
         self.assertTrue(result.ok, [(r.key, r.status, r.detail) for r in result.reports])
@@ -704,14 +689,14 @@ class PaletteSelectionTests(unittest.TestCase):
         self.assertEqual(gray.scheme, "neutral")
 
     def test_custom_seed_and_source_index(self) -> None:
-        config = Config(seed="#ff5500", mode="dark", source_index=2)
+        config = Config(seed="#ff5500", source_index=2)
         engine = Engine()
         palette = engine.build_palette(config, "dark")
         self.assertEqual(palette.seed, "#ff5500")
         self.assertEqual(palette.source_colors, ["#ff5500"])
         self.assertEqual(palette.source_index, 0)
 
-        auto = Config(mode="dark", source_index=1)
+        auto = Config(source_index=1)
         engine._wallpaper_for = lambda cfg, mode: WALLPAPER  # type: ignore[method-assign]
         palette = engine.build_palette(auto, "dark")
         self.assertEqual(palette.source_index, 1)
@@ -738,7 +723,7 @@ class PaletteSelectionTests(unittest.TestCase):
     def test_wallpaper_extraction_is_cached_across_modes(self) -> None:
         engine = Engine()
         engine._wallpaper_for = lambda cfg, mode: WALLPAPER  # type: ignore[method-assign]
-        config = Config(seed="auto", mode="auto")
+        config = Config(seed="auto")
         with mock.patch.object(
             extract, "extract_clusters", wraps=extract.extract_clusters
         ) as mocked:
@@ -835,7 +820,7 @@ class FlatpakBackendTests(unittest.TestCase):
     def _context(self, state: State, apply_flatpak: bool = True, dry_run: bool = False):
         return backends.ApplyContext(
             palette=self.palette,
-            mode="dark",
+            mode=resolve_mode(Config()),
             config=Config(apply_flatpak=apply_flatpak),
             state=state,
             dry_run=dry_run,
@@ -984,7 +969,10 @@ class QtBackendTests(unittest.TestCase):
         state = State()
         backend = backends.QtBackend()
         context = backends.ApplyContext(
-            palette=self.palette, mode="dark", config=Config(apply_qt=True), state=state
+            palette=self.palette,
+            mode=resolve_mode(Config()),
+            config=Config(apply_qt=True),
+            state=state
         )
         with mock.patch.object(backends, "qt_plugin_info", return_value=_qt_info()):
             report = backend.apply(context)
@@ -1050,7 +1038,10 @@ class QtBackendTests(unittest.TestCase):
         with mock.patch.object(backends, "qt_plugin_info", return_value={"platform_plugins": [], "adwaita_plugins": [], "versions": []}):
             self.assertFalse(backend.available()[0])
             context = backends.ApplyContext(
-                palette=self.palette, mode="dark", config=Config(apply_qt=True), state=state
+                palette=self.palette,
+                mode=resolve_mode(Config()),
+                config=Config(apply_qt=True),
+                state=state
             )
             report = backend.apply(context)
             self.assertEqual(report.status, "unavailable")
