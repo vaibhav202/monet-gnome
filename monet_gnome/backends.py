@@ -52,6 +52,7 @@ class ApplyContext:
     state: State
     dry_run: bool = False
     wallpaper: Path | None = None
+    is_automatic: bool = False
 
 
 @dataclass
@@ -1231,6 +1232,36 @@ class AccentFoldersBackend(Backend):
 GDM_SYNC_TIMEOUT = 60.0
 GDM_HELPER_TIMEOUT = 300.0
 
+# Polkit policy for the GDM helper.  pkexec matches an executed program to a
+# policy action via the org.freedesktop.policykit.exec.path annotation; when a
+# matching action is found pkexec uses that action's own message/icon/defaults
+# instead of the generic "Authentication is needed to run `$(cmdline_short)' ..."
+# text, so the dialog can show a short, friendly reason with no paths.
+POLKIT_ACTIONS_DIR = "/usr/share/polkit-1/actions"
+POLKIT_POLICY_FILE = "io.github.monetgnome.Monet.gdm-helper.policy"
+POLKIT_ACTION_ID = "io.github.monetgnome.Monet.gdm-helper"
+
+
+def _gdm_policy_path() -> Path:
+    return Path(POLKIT_ACTIONS_DIR) / POLKIT_POLICY_FILE
+
+
+def _gdm_policy_current() -> bool:
+    """True when the friendly polkit policy for the helper is installed.
+
+    polkitd monitors POLKIT_ACTIONS_DIR and reloads automatically, so once the
+    policy is installed every pkexec run of the root-owned helper shows the
+    short friendly message instead of the generic command-line wording.
+    """
+    policy_path = _gdm_policy_path()
+    try:
+        if not policy_path.is_file():
+            return False
+        shipped = Path(__file__).resolve().parent.parent / "data" / POLKIT_POLICY_FILE
+        return policy_path.read_bytes() == shipped.read_bytes()
+    except OSError:
+        return False
+
 
 def _gdm_present(root: Path = Path("/")) -> bool:
     """Detect an installed GDM display manager on any distribution.
@@ -1285,12 +1316,18 @@ def _trusted_helper_path() -> Path | None:
             pinfo = _stat_path(parent)
         except OSError:
             return None
-        if pinfo.st_uid == 0 and not (pinfo.st_mode & 0o022):
-            return path
-        if pinfo.st_uid == os.geteuid() and (pinfo.st_mode & 0o200):
+        # Every directory on the way to the helper must be root-owned and
+        # closed to group/other writes, including the helper's own folder:
+        # a root-owned but world-writable folder lets another user replace
+        # the helper between approval and execution.
+        if (
+            pinfo.st_uid != 0
+            or not stat.S_ISDIR(pinfo.st_mode)
+            or (pinfo.st_mode & 0o022)
+        ):
             return None
         if parent == parent.parent:
-            return None
+            return path
         parent = parent.parent
 
 
@@ -1346,21 +1383,33 @@ def _helper_error(returncode: int, stderr: str) -> str:
     return f"GDM helper exited with status {returncode}"
 
 
-def _run_gdm_helper(
-    arguments: list[str], *, timeout: float = GDM_HELPER_TIMEOUT
-) -> dict[str, Any]:
-    command = _gdm_helper_command()
-    if command is None:
-        error = "pkexec (polkit) is required to authorize GDM changes"
-        if shutil.which("pkexec"):
-            error += (
-                "; install the root-owned helper once with: sudo install -m 755 "
-                f"-o root -g root {Path(gdm_helper.__file__).resolve()} "
-                f"{gdm_helper.HELPER_PATH}"
-            )
-        return {"ok": False, "error": error, "warnings": [], "auto_sync": False}
+def _gdm_helper_missing() -> bool:
     try:
-        result = run([*command, *arguments], timeout=timeout)
+        _stat_path(Path(gdm_helper.HELPER_PATH))
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return False
+
+
+def _gdm_helper_failure() -> dict[str, Any]:
+    error = "Administrator authorization via pkexec (polkit) is required to theme GDM"
+    if shutil.which("pkexec"):
+        shipped = Path(gdm_helper.__file__).resolve()
+        error += (
+            "; install the root-owned helper and its polkit policy once (e.g. "
+            "re-run ./install.sh, or: sudo install -D -m 755 -o root -g root "
+            f"{shipped} {gdm_helper.HELPER_PATH}; "
+            f"sudo install -D -m 644 {Path(__file__).resolve().parent.parent / 'data' / POLKIT_POLICY_FILE} "
+            f"/usr/share/polkit-1/actions/)"
+        )
+    return {"ok": False, "error": error, "warnings": [], "auto_sync": False}
+
+
+def _invoke_gdm_helper(command: list[str], timeout: float) -> dict[str, Any]:
+    try:
+        result = run(command, timeout=timeout)
     except (OSError, subprocess.SubprocessError) as error:
         return {"ok": False, "error": str(error), "warnings": [], "auto_sync": False}
     payload = _parse_helper_output(result.stdout)
@@ -1372,6 +1421,78 @@ def _run_gdm_helper(
         "warnings": [],
         "auto_sync": False,
     }
+
+
+def _run_gdm_helper(
+    arguments: list[str], *, timeout: float = GDM_HELPER_TIMEOUT
+) -> dict[str, Any]:
+    if os.geteuid() == 0:
+        command = _gdm_helper_command()
+        if command is None:
+            return _gdm_helper_failure()
+        return _invoke_gdm_helper([*command, *arguments], timeout)
+
+    pkexec = shutil.which("pkexec")
+    if not pkexec:
+        return _gdm_helper_failure()
+
+    helper = _trusted_helper_path()
+    if helper is not None and not _gdm_helper_stale():
+        return _invoke_gdm_helper([pkexec, str(helper), *arguments], timeout)
+    if helper is None and not _gdm_helper_missing():
+        # The path exists but failed the trust checks (for example a
+        # user-owned file).  Never run or silently overwrite it.
+        return _gdm_helper_failure()
+
+    # The helper is missing or outdated: read the shipped source into memory
+    # before any pkexec prompt, then install it root-owned via install(1).
+    # pkexec never executes a user-writable script.
+    try:
+        source = Path(gdm_helper.__file__).read_text(encoding="utf-8")
+    except OSError as error:
+        return {
+            "ok": False,
+            "error": f"Could not read the GDM helper source: {error}",
+            "warnings": [],
+            "auto_sync": False,
+        }
+    try:
+        installed = run(
+            [
+                pkexec,
+                "/usr/bin/install",
+                "-D",
+                "-o",
+                "root",
+                "-g",
+                "root",
+                "-m",
+                "755",
+                "/dev/stdin",
+                gdm_helper.HELPER_PATH,
+            ],
+            input_text=source,
+            timeout=timeout,
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        return {
+            "ok": False,
+            "error": f"Could not install the root-owned GDM helper: {error}",
+            "warnings": [],
+            "auto_sync": False,
+        }
+    if installed.returncode != 0:
+        detail = _helper_error(installed.returncode, installed.stderr)
+        return {
+            "ok": False,
+            "error": f"Could not install the root-owned GDM helper: {detail}",
+            "warnings": [],
+            "auto_sync": False,
+        }
+    helper = _trusted_helper_path()
+    if helper is None:
+        return _gdm_helper_failure()
+    return _invoke_gdm_helper([pkexec, str(helper), *arguments], timeout)
 
 
 def _gdm_auto_sync_ready() -> bool:
@@ -1803,7 +1924,7 @@ class GdmBackend(Backend):
             return True, "Installed for GDM · changes ask for administrator approval"
         return (
             True,
-            "Optional · themes the login screen and background (asks for administrator password once)",
+            "Optional · themes the login screen and background (administrator approval on helper install/update)",
         )
 
     def apply(self, context: ApplyContext) -> BackendReport:
@@ -1841,6 +1962,20 @@ class GdmBackend(Backend):
         available, detail = self.available()
         if not available:
             return BackendReport(self.key, self.title, "unavailable", detail)
+        # Automatic (daemon) applies must not surprise the user with a
+        # polkit password prompt.  When the root-owned helper is missing,
+        # untrusted or outdated, theming GDM would require installing or
+        # replacing it via pkexec; skip GDM for this automatic apply and
+        # leave the login screen to an explicit Apply/CLI command instead.
+        if context.is_automatic and (
+            _trusted_helper_path() is None or _gdm_helper_stale()
+        ):
+            return BackendReport(
+                self.key,
+                self.title,
+                "skipped",
+                "GDM helper not installed or outdated · automatic apply skipped the login screen",
+            )
         try:
             stylesheet = shell_theme.render_shell_css(context.palette, context.mode)
         except shell_theme.ShellThemeError as error:
