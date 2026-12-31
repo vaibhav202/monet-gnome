@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN" "http://www.freedesktop.org/standards/PolicyKit/1.0/policyconfig.dtd">
+<policyconfig>
+  <vendor>Monet GNOME</vendor>
+  <vendor_url>https://github.com/vaibhav202/monet-gnome</vendor_url>
+  <icon_name>preferences-system</icon_name>
+  <action id="io.github.monetgnome.Monet.gdm-helper">
+    <description>Update the GDM login screen theme</description>
+    <description xml:lang="de">Das Anmeldebildschirm-Theme von GDM aktualisieren</description>
+    <description xml:lang="fr">Mettre à jour le thème de l'écran de connexion GDM</description>
+    <message>Authentication is required to update the login screen theme</message>
+    <message xml:lang="de">Eine Authentifizierung ist erforderlich, um das Anmeldebildschirm-Theme zu aktualisieren</message>
+    <message xml:lang="fr">Une authentification est requise pour mettre à jour le thème de l'écran de connexion GDM</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path" value="/usr/local/libexec/monet-gnome-gdm-helper"/>
+  </action>
+</policyconfig>
