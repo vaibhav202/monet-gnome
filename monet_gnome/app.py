@@ -232,7 +232,6 @@ class MonetWindow(Adw.ApplicationWindow):
         self._source_buttons: list[Gtk.Button] = []
         self._status_rows: list[Gtk.Widget] = []
         self._switch_rows: dict[str, Adw.SwitchRow] = {}
-        self._mode_buttons: dict[str, Gtk.ToggleButton] = {}
         self._tile_widgets: dict[str, Gtk.Box] = {}
         self._tile_badges: dict[str, Gtk.Label] = {}
         self._executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="monet-preview")
@@ -523,31 +522,6 @@ class MonetWindow(Adw.ApplicationWindow):
         group = Adw.PreferencesGroup()
         group.set_title("Appearance")
 
-        # Mode -----------------------------------------------------------------
-        self.mode_row = Adw.ActionRow()
-        self.mode_row.set_title("Mode")
-        self.mode_row.set_subtitle("Follow your system light/dark setting")
-        mode_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
-        mode_box.add_css_class("linked")
-        mode_box.set_valign(Gtk.Align.CENTER)
-        first: Gtk.ToggleButton | None = None
-        for key, label, tip in (
-            ("auto", "Auto", "Follow system light/dark"),
-            ("light", "Light", "Always light"),
-            ("dark", "Dark", "Always dark"),
-        ):
-            button = Gtk.ToggleButton(label=label)
-            button.set_tooltip_text(tip)
-            if first is None:
-                first = button
-            else:
-                button.set_group(first)
-            button.connect("toggled", self._on_mode_toggled, key)
-            mode_box.append(button)
-            self._mode_buttons[key] = button
-        self.mode_row.add_suffix(mode_box)
-        group.add(self.mode_row)
-
         # Scheme ---------------------------------------------------------------
         self.scheme_row = Adw.ComboRow()
         self.scheme_row.set_title("Scheme")
@@ -671,7 +645,6 @@ class MonetWindow(Adw.ApplicationWindow):
     # -- hydration ----------------------------------------------------------
     def _hydrate(self) -> None:
         config = self.config
-        self._mode_buttons[config.mode].set_active(True)
         if config.scheme in SCHEME_KEYS:
             self.scheme_row.set_selected(SCHEME_KEYS.index(config.scheme))
         self.contrast_row.set_value(float(config.contrast))
@@ -740,7 +713,6 @@ class MonetWindow(Adw.ApplicationWindow):
         """
         if not sensitive:
             widgets: list[Gtk.Widget] = [
-                *self._mode_buttons.values(),
                 self.scheme_row,
                 self.seed_button,
                 self.use_wallpaper_button,
@@ -764,9 +736,7 @@ class MonetWindow(Adw.ApplicationWindow):
 
     def _mode_text(self, mode: str) -> str:
         name = "Dark" if mode == "dark" else "Light"
-        if self.config.mode == "auto":
-            return f"Auto ({name})"
-        return name
+        return f"Auto ({name})"
 
     # -- config changes -----------------------------------------------------
     def _commit_config(self, *, refresh_preview: bool = True, preview_now: bool = False) -> None:
@@ -795,37 +765,6 @@ class MonetWindow(Adw.ApplicationWindow):
 
         self.contrast_row.set_sensitive(True)
         self.contrast_row.set_subtitle("How much to increase contrast")
-
-    def _on_mode_toggled(self, button: Gtk.ToggleButton, key: str) -> None:
-        if not button.get_active():
-            # During a group change GTK deactivates the old button before
-            # activating the new one. Restore only if the group is still
-            # empty on the next main-loop iteration (e.g. the user clicked
-            # the already-selected button).
-            if not self._updating and not any(
-                item.get_active() for item in self._mode_buttons.values()
-            ):
-                GLib.idle_add(self._restore_mode_selection)
-            return
-        if self._updating or self._reset_in_flight:
-            return
-        if self.config.mode == key:
-            return
-        self.config.mode = key
-        self._commit_config(preview_now=True)
-
-    def _restore_mode_selection(self) -> bool:
-        if self._closed:
-            return GLib.SOURCE_REMOVE
-        if any(item.get_active() for item in self._mode_buttons.values()):
-            return GLib.SOURCE_REMOVE
-        target = self.config.mode if self.config.mode in self._mode_buttons else "auto"
-        self._updating = True
-        try:
-            self._mode_buttons[target].set_active(True)
-        finally:
-            self._updating = False
-        return GLib.SOURCE_REMOVE
 
     def _on_scheme_changed(self, row: Adw.ComboRow, _pspec: Any) -> None:
         if self._updating or self._reset_in_flight:
@@ -993,7 +932,7 @@ class MonetWindow(Adw.ApplicationWindow):
                 tile.remove_css_class("monet-tile-active")
             badge = self._tile_badges[tile_mode]
             badge.set_visible(active)
-            badge.set_label("System" if self.config.mode == "auto" else "Active")
+            badge.set_label("System")
 
         self._rebuild_swatches(entries)
         self._rebuild_source_buttons()

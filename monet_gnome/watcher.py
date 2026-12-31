@@ -131,9 +131,6 @@ class Watcher:
             return None
 
     def _on_color_scheme(self, *_args: Any) -> None:
-        config = load_config()
-        if config.mode != "auto":
-            return
         self._schedule("system light/dark mode changed", delay_ms=MODE_DEBOUNCE_MS)
 
     def _on_interface_changed(self, key: str | None = None) -> None:
@@ -299,7 +296,7 @@ class Watcher:
         if self._log_changes:
             log(
                 f"watching for wallpaper and dark-mode changes "
-                f"(auto mode: {config.mode}, auto apply: {config.auto_apply})",
+                f"(auto apply: {config.auto_apply})",
                 echo=False,
             )
         self._loop.run()

@@ -103,8 +103,6 @@ def detect_system_mode() -> str:
 
 
 def resolve_mode(config: Config) -> str:
-    if config.mode in ("light", "dark"):
-        return config.mode
     return detect_system_mode()
 
 
@@ -263,24 +261,17 @@ class Engine:
         key = "color-scheme"
         if not gsettings.has_key(INTERFACE_SCHEMA, key):
             return False
-        if config.mode == "auto":
-            # In auto mode Monet follows the system's light/dark preference.
-            # Only restore a previously remembered color-scheme when the user
-            # explicitly switched to "auto" in the GUI (explicit=True).  Daemon
-            # auto-applies (explicit=False) must not restore old originals,
-            # otherwise a quick-settings toggle would immediately flip back.
-            if explicit and key in state.data["original"]:
-                original = state.data["original"].pop(key)
-                if isinstance(original, str) and original:
-                    gsettings.set_string(INTERFACE_SCHEMA, key, original)
-                    state.save()
-                    return True
-            return False
-        target = "prefer-dark" if mode == "dark" else "default"
-        current = gsettings.get_string(INTERFACE_SCHEMA, key, "default")
-        state.remember_original(key, current)
-        if current != target:
-            gsettings.set_string(INTERFACE_SCHEMA, key, target)
+        # Always follow system light/dark preference; only restore a previously
+        # remembered color-scheme when the user explicitly switched to "auto"
+        # in the GUI (explicit=True).  Daemon auto-applies (explicit=False)
+        # must not restore old originals, otherwise a quick-settings toggle
+        # would immediately flip back.
+        if explicit and key in state.data["original"]:
+            original = state.data["original"].pop(key)
+            if isinstance(original, str) and original:
+                gsettings.set_string(INTERFACE_SCHEMA, key, original)
+                state.save()
+                return True
         return False
 
     def apply(
@@ -320,25 +311,24 @@ class Engine:
             state = State()
             timestamp = _dt.datetime.now().isoformat(timespec="seconds")
 
-            if config.mode == "auto" and not dry_run:
-                # Re-read the system light/dark preference *after* acquiring
-                # the lock: rapid quick-settings toggles can change it while
-                # this apply waits behind another one's GDM sync.
-                latest_mode = resolve_mode(config)
-                if (
-                    coalesce
-                    and requested_mode is not None
-                    and latest_mode != requested_mode
-                ):
-                    return ApplyResult(
-                        mode=latest_mode,
-                        palette=None,
-                        dry_run=dry_run,
-                        timestamp=timestamp,
-                        warnings=["skipped stale system mode change"],
-                        skipped=True,
-                    )
-                if mode is None or mode != latest_mode:
+            # Always re-read the system light/dark preference *after* acquiring
+            # the lock: rapid quick-settings toggles can change it while
+            # this apply waits behind another one's GDM sync.
+            latest_mode = resolve_mode(config)
+            if (
+                coalesce
+                and requested_mode is not None
+                and latest_mode != requested_mode
+            ):
+                return ApplyResult(
+                    mode=latest_mode,
+                    palette=None,
+                    dry_run=dry_run,
+                    timestamp=timestamp,
+                    warnings=["skipped stale system mode change"],
+                    skipped=True,
+                )
+            if mode is None or mode != latest_mode:
                     mode = latest_mode
                     # A palette resolved before the lock may come from the
                     # old mode's wallpaper; rebuild it for the latest mode.
@@ -372,7 +362,7 @@ class Engine:
 
             if not dry_run:
                 restored = self._apply_mode_setting(config, mode, state, explicit=not coalesce)
-                if restored and config.mode == "auto":
+                if restored:
                     # The restore just flipped the system light/dark preference;
                     # the mode resolved before that is now stale (e.g. light while
                     # the restored scheme is prefer-dark).  Re-resolve so this

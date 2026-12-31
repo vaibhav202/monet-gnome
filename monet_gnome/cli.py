@@ -105,7 +105,6 @@ def cmd_apply(args: argparse.Namespace) -> int:
     changed = False
     simple = {
         "scheme": args.scheme,
-        "mode": args.mode,
         "seed": args.seed,
     }
     for key, value in simple.items():
@@ -347,7 +346,7 @@ def cmd_preview(args: argparse.Namespace) -> int:
     config = load_config()
     engine = Engine()
     warnings: list[str] = []
-    mode = args.mode or resolve_mode(config)
+    mode = resolve_mode(config)
     try:
         palette = engine.build_palette(
             config,
@@ -553,7 +552,6 @@ def build_parser() -> argparse.ArgumentParser:
     apply_parser = sub.add_parser("apply", help="generate a palette and apply it to enabled backends")
     apply_parser.add_argument("--dry-run", action="store_true", help="preview without changing files or settings")
     apply_parser.add_argument("--scheme", choices=SCHEME_KEYS, help="Material scheme variant")
-    apply_parser.add_argument("--mode", choices=("auto", "light", "dark"))
     apply_parser.add_argument("--seed", help="custom seed color (#rrggbb) or 'auto' to use the wallpaper")
     apply_parser.add_argument("--source-index", type=int, help="which extracted wallpaper color to use (0-7)")
     apply_parser.add_argument("--contrast", type=float, help="palette contrast adjustment (-1.0 to 1.0)")
@@ -605,7 +603,6 @@ def build_parser() -> argparse.ArgumentParser:
     preview_parser = sub.add_parser("preview", help="preview a palette in the terminal")
     preview_parser.add_argument("--seed", help="seed color (#rrggbb) or 'auto'")
     preview_parser.add_argument("--scheme", choices=SCHEME_KEYS)
-    preview_parser.add_argument("--mode", choices=("light", "dark"))
     preview_parser.add_argument("--source-index", type=int)
     preview_parser.add_argument("--json", action="store_true")
     preview_parser.set_defaults(func=cmd_preview)
