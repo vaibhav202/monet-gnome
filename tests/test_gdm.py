@@ -10,6 +10,7 @@ import stat
 import tarfile
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from unittest import mock
 
@@ -630,6 +631,7 @@ class GdmBackendTests(unittest.TestCase):
         dry_run: bool = False,
         mode: str = "dark",
         wallpaper: Path | None = WALLPAPER,
+        is_automatic: bool = False,
     ) -> ApplyContext:
         return ApplyContext(
             palette=self.palette,
@@ -638,6 +640,7 @@ class GdmBackendTests(unittest.TestCase):
             state=state or State(),
             dry_run=dry_run,
             wallpaper=wallpaper,
+            is_automatic=is_automatic,
         )
 
     def test_available_variants(self) -> None:
@@ -1131,6 +1134,213 @@ class GdmBackendTests(unittest.TestCase):
         wait_mock.assert_called_once_with(request_seen["id"])
         helper_mock.assert_not_called()
 
+    def test_automatic_apply_skips_gdm_when_helper_missing(self) -> None:
+        # A background (automatic) apply must not pop up a polkit prompt just
+        # to install or replace the GDM helper; it skips GDM instead.
+        state = State()
+        with mock.patch.object(backends, "_trusted_helper_path", return_value=None), \
+                mock.patch.object(backends, "run") as run_mock:
+            report = self.backend.apply(self._context(state=state, is_automatic=True))
+        self.assertEqual(report.status, "skipped", report.detail)
+        self.assertIn("automatic apply skipped", report.detail)
+        run_mock.assert_not_called()
+
+    def test_automatic_apply_skips_gdm_when_helper_stale(self) -> None:
+        state = State()
+        with mock.patch.object(backends, "_gdm_helper_stale", return_value=True), \
+                mock.patch.object(backends, "run") as run_mock:
+            report = self.backend.apply(self._context(state=state, is_automatic=True))
+        self.assertEqual(report.status, "skipped", report.detail)
+        run_mock.assert_not_called()
+
+    def test_automatic_apply_still_themes_gdm_when_helper_current(self) -> None:
+        # With a trusted, up-to-date helper an automatic apply syncs GDM
+        # (through the spool or pkexec) instead of skipping it.
+        state = State()
+        seen: dict = {}
+
+        def fake_run(arguments, **_kwargs):
+            seen["arguments"] = list(arguments)
+            return _HelperResult(
+                stdout=json.dumps({"ok": True, "error": "", "warnings": [], "auto_sync": False})
+            )
+
+        with mock.patch.object(backends, "run", side_effect=fake_run):
+            report = self.backend.apply(self._context(state=state, is_automatic=True))
+        self.assertEqual(report.status, "applied", report.detail)
+        self.assertIn("apply", seen["arguments"])
+
+    def test_manual_apply_prompts_when_helper_missing(self) -> None:
+        # An explicit Apply is allowed to prompt (install+helper) since the
+        # user asked for it.
+        state = State()
+        calls: list = []
+
+        def fake_run(arguments, **kwargs):
+            calls.append(list(arguments))
+            if len(arguments) > 1 and arguments[1] == "/usr/bin/install":
+                return _HelperResult(returncode=0)
+            return _HelperResult(
+                stdout=json.dumps({"ok": True, "error": "", "warnings": [], "auto_sync": False})
+            )
+
+        with mock.patch.object(
+            backends,
+            "_trusted_helper_path",
+            side_effect=[None, Path(gdm_helper.HELPER_PATH)],
+        ), \
+                mock.patch.object(backends, "_gdm_helper_missing", return_value=True), \
+                mock.patch.object(backends, "run", side_effect=fake_run):
+            report = self.backend.apply(self._context(state=state, is_automatic=False))
+        self.assertEqual(report.status, "applied", report.detail)
+        self.assertEqual(len(calls), 2, calls)
+
+class GdmHelperInstallTests(unittest.TestCase):
+    """Missing or outdated helpers are installed before being run via pkexec.
+
+    These tests deliberately do not mock ``_trusted_helper_path``: the real
+    trust check runs against a fake filesystem view where the helper path can
+    be missing, root-owned, or user-owned.
+    """
+
+    def setUp(self) -> None:
+        reset_environment()
+        self.root = Path(tempfile.mkdtemp(prefix="monet-gdm-helper-install-"))
+        self.addCleanup(lambda: shutil.rmtree(self.root, ignore_errors=True))
+        self.helper_path = self.root / "monet-gnome-gdm-helper"
+        self.shipped = Path(gdm_helper.__file__).read_text(encoding="utf-8")
+        self.helper_path_patch = mock.patch.object(
+            gdm_helper, "HELPER_PATH", str(self.helper_path)
+        )
+        self.helper_path_patch.start()
+        self.addCleanup(self.helper_path_patch.stop)
+        self.euid = mock.patch.object(backends.os, "geteuid", return_value=1000)
+        self.euid.start()
+        self.addCleanup(self.euid.stop)
+        self.which = mock.patch.object(
+            backends.shutil,
+            "which",
+            side_effect=lambda name: "/usr/bin/pkexec" if name == "pkexec" else None,
+        )
+        self.which.start()
+        self.addCleanup(self.which.stop)
+
+    def _fake_stat(self, path: Path) -> mock.Mock:
+        if Path(path) == self.helper_path:
+            if not self.helper_path.exists():
+                raise FileNotFoundError(path)
+            return mock.Mock(st_uid=0, st_mode=stat.S_IFREG | 0o755)
+        return mock.Mock(st_uid=0, st_mode=stat.S_IFDIR | 0o755)
+
+    def _run_flow(self, initial_bytes: bytes | None = None):
+        if initial_bytes is not None:
+            self.helper_path.write_bytes(initial_bytes)
+        calls: list[tuple[list[str], dict]] = []
+
+        def fake_run(arguments, **kwargs):
+            arguments = list(arguments)
+            calls.append((arguments, kwargs))
+            if len(arguments) > 1 and arguments[1] == "/usr/bin/install":
+                self.helper_path.write_text(kwargs["input_text"], encoding="utf-8")
+                return _HelperResult(returncode=0)
+            return _HelperResult(
+                stdout=json.dumps(
+                    {"ok": True, "error": "", "warnings": [], "auto_sync": False}
+                )
+            )
+
+        with mock.patch.object(
+            backends, "_stat_path", side_effect=self._fake_stat
+        ), mock.patch.object(backends, "run", side_effect=fake_run):
+            result = backends._run_gdm_helper(["apply", "--staging", "/tmp/stage"])
+        return result, calls
+
+    def _install_arguments(self) -> list[str]:
+        return [
+            "/usr/bin/pkexec",
+            "/usr/bin/install",
+            "-D",
+            "-o",
+            "root",
+            "-g",
+            "root",
+            "-m",
+            "755",
+            "/dev/stdin",
+            str(self.helper_path),
+        ]
+
+    def test_missing_helper_is_installed_then_run(self) -> None:
+        result, calls = self._run_flow()
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(len(calls), 2, calls)
+        self.assertEqual(calls[0][0], self._install_arguments())
+        self.assertEqual(calls[0][1].get("input_text"), self.shipped)
+        self.assertEqual(
+            calls[1][0],
+            [
+                "/usr/bin/pkexec",
+                str(self.helper_path),
+                "apply",
+                "--staging",
+                "/tmp/stage",
+            ],
+        )
+        self.assertEqual(self.helper_path.read_text(encoding="utf-8"), self.shipped)
+
+    def test_stale_helper_is_replaced_before_running(self) -> None:
+        result, calls = self._run_flow(b"# outdated helper\n")
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(len(calls), 2, calls)
+        self.assertEqual(calls[0][0], self._install_arguments())
+        self.assertEqual(calls[0][1].get("input_text"), self.shipped)
+        self.assertEqual(
+            calls[1][0],
+            [
+                "/usr/bin/pkexec",
+                str(self.helper_path),
+                "apply",
+                "--staging",
+                "/tmp/stage",
+            ],
+        )
+        self.assertEqual(self.helper_path.read_text(encoding="utf-8"), self.shipped)
+
+    def test_failed_helper_install_is_reported_and_helper_not_run(self) -> None:
+        calls: list[list[str]] = []
+
+        def fake_run(arguments, **kwargs):
+            calls.append(list(arguments))
+            if len(arguments) > 1 and arguments[1] == "/usr/bin/install":
+                return _HelperResult(returncode=126, stderr="dismissed")
+            raise AssertionError("helper ran after the install failed")
+
+        with mock.patch.object(
+            backends, "_stat_path", side_effect=self._fake_stat
+        ), mock.patch.object(backends, "run", side_effect=fake_run):
+            result = backends._run_gdm_helper(["apply"])
+        self.assertFalse(result["ok"])
+        self.assertIn("cancelled", result["error"])
+        self.assertEqual(len(calls), 1, calls)
+
+    def test_untrusted_existing_helper_is_not_overwritten(self) -> None:
+        self.helper_path.write_text("# user writable helper\n", encoding="utf-8")
+
+        def fake_stat(path: Path) -> mock.Mock:
+            if Path(path) == self.helper_path:
+                return mock.Mock(st_uid=1000, st_mode=stat.S_IFREG | 0o755)
+            return mock.Mock(st_uid=0, st_mode=stat.S_IFDIR | 0o755)
+
+        with mock.patch.object(backends, "_stat_path", side_effect=fake_stat), \
+                mock.patch.object(backends, "run") as run_mock:
+            result = backends._run_gdm_helper(["apply"])
+        self.assertFalse(result["ok"])
+        run_mock.assert_not_called()
+        self.assertIn("install -D", result["error"])
+        self.assertEqual(
+            self.helper_path.read_text(encoding="utf-8"), "# user writable helper\n"
+        )
+
 
 class GdmHelperSecurityTests(unittest.TestCase):
     """pkexec must never execute user-writable code as root."""
@@ -1172,7 +1382,11 @@ class GdmHelperSecurityTests(unittest.TestCase):
         path = Path(gdm_helper.HELPER_PATH)
 
         def under_usr(p: Path) -> bool:
-            return p == Path("/usr") or Path("/usr") in p.parents
+            return (
+                p == Path("/")
+                or p == Path("/usr")
+                or Path("/usr") in p.parents
+            )
 
         with mock.patch.object(
             backends, "_stat_path",
@@ -1196,6 +1410,95 @@ class GdmHelperSecurityTests(unittest.TestCase):
                 ),
             ), mock.patch.object(backends.os, "geteuid", return_value=1000):
                 self.assertIsNone(backends._trusted_helper_path())
+
+    def test_trusted_helper_path_rejects_writable_parent_folder(self) -> None:
+        root_file = (0, stat.S_IFREG | 0o755)
+        root_dir = (0, stat.S_IFDIR | 0o755)
+        path = Path(gdm_helper.HELPER_PATH)
+
+        def fake_stat(info):
+            return mock.Mock(st_uid=info[0], st_mode=info[1])
+
+        for mode in (0o775, 0o757, 0o777, 0o1777):
+            parent_info = (0, stat.S_IFDIR | mode)
+            with self.subTest(mode=oct(mode)), mock.patch.object(
+                backends,
+                "_stat_path",
+                side_effect=lambda p, pi=parent_info: fake_stat(
+                    root_file if p == path else (pi if p == path.parent else root_dir)
+                ),
+            ), mock.patch.object(backends.os, "geteuid", return_value=1000):
+                self.assertIsNone(backends._trusted_helper_path())
+
+    def test_trusted_helper_path_rejects_writable_ancestor_folder(self) -> None:
+        root_file = (0, stat.S_IFREG | 0o755)
+        root_dir = (0, stat.S_IFDIR | 0o755)
+        path = Path(gdm_helper.HELPER_PATH)
+
+        def fake_stat(info):
+            return mock.Mock(st_uid=info[0], st_mode=info[1])
+
+        with mock.patch.object(
+            backends,
+            "_stat_path",
+            side_effect=lambda p: fake_stat(
+                root_file
+                if p == path
+                else ((0, stat.S_IFDIR | 0o777) if p == Path("/usr/local") else root_dir)
+            ),
+        ), mock.patch.object(backends.os, "geteuid", return_value=1000):
+            self.assertIsNone(backends._trusted_helper_path())
+
+
+class GdmPolicyTests(unittest.TestCase):
+    """The polkit policy makes the helper authorization dialog show a short,
+    friendly reason instead of the helper path or command line."""
+
+    def setUp(self) -> None:
+        reset_environment()
+        self.policy_path = (
+            Path(__file__).resolve().parent.parent / "data" / backends.POLKIT_POLICY_FILE
+        )
+        self.tree = ET.parse(self.policy_path)
+        self.root = self.tree.getroot()
+
+    def _message_text(self) -> str | None:
+        for message in self.root.findall(".//action/message"):
+            if message.get("{http://www.w3.org/XML/1998/namespace}lang") is None:
+                return message.text or ""
+        return None
+
+    def test_policy_action_id_and_exec_path(self) -> None:
+        actions = self.root.findall("action")
+        self.assertEqual(len(actions), 1)
+        action = actions[0]
+        self.assertEqual(action.get("id"), backends.POLKIT_ACTION_ID)
+        annotate = action.find("annotate")
+        self.assertIsNotNone(annotate)
+        self.assertEqual(annotate.get("key"), "org.freedesktop.policykit.exec.path")
+        self.assertEqual(annotate.get("value"), gdm_helper.HELPER_PATH)
+
+    def test_policy_message_is_short_friendly_and_path_free(self) -> None:
+        text = self._message_text()
+        self.assertIsNotNone(text)
+        self.assertIn("login screen theme", text)
+        # No directory paths, command-line wording, or tool names.
+        self.assertNotIn("/", text)
+        self.assertNotIn("\\", text)
+        self.assertNotIn("run", text.lower())
+        self.assertNotIn("pkexec", text.lower())
+        self.assertNotIn("install", text.lower())
+        self.assertNotIn(gdm_helper.HELPER_PATH, text)
+        self.assertLess(len(text), 80)
+
+    def test_policy_defaults_require_admin_and_keep(self) -> None:
+        defaults = self.root.find(".//action/defaults")
+        self.assertIsNotNone(defaults)
+        allow_active = defaults.find("allow_active")
+        self.assertIsNotNone(allow_active)
+        self.assertEqual(allow_active.text.strip(), "auth_admin_keep")
+        self.assertEqual(defaults.find("allow_any").text.strip(), "no")
+        self.assertEqual(defaults.find("allow_inactive").text.strip(), "no")
 
 
 class GdmDetectionTests(unittest.TestCase):
