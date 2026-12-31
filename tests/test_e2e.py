@@ -52,6 +52,21 @@ class _E2EBase(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
+    @contextlib.contextmanager
+    def fake_flatpak(
+        self,
+        filesystems: list[str] | None = None,
+        env: dict[str, str] | None = None,
+    ):
+        fake = FakeFlatpak(
+            filesystems=filesystems if filesystems is not None else ["home"],
+            env=env if env is not None else {"QT_QPA_PLATFORMTHEME": "gtk2", "KEEP": "me"},
+        )
+        with mock.patch.object(
+            backends, "_flatpak_installed", return_value=True
+        ), mock.patch.object(backends, "run", side_effect=fake.run):
+            yield fake
+
     def assert_full_apply(
         self,
         result,
@@ -243,28 +258,29 @@ class OptionsE2ETests(_E2EBase):
     def test_dry_run_with_all_options_changes_nothing(self) -> None:
         reset_environment()
         gsettings.set_string(GTK_SCHEMA, "accent-color", "red")
-        config = Config(scheme="expressive", seed="#3584e4", apply_flatpak=True)
-        result = Engine().apply(config=config, dry_run=True)
-        self.assertTrue(result.ok, [(r.key, r.status, r.detail) for r in result.reports])
-        self.assertTrue(result.dry_run)
-        self.assertEqual(
-            {r.key: r.status for r in result.reports},
-            {
-                "gtk4": "applied",
-                "gtk3": "applied",
-                "ptyxis": "applied",
-                "zed": "applied",
-                "vscode": "applied",
-                "firefox": "applied",
-                "qt": "applied",
-                "flatpak": "applied",
-                "shell": "applied",
-                "text-editor": "applied",
-                "accent-folders": "applied",
-                "gdm": "skipped",
-                "accent": "applied",
-            },
-        )
+        with self.fake_flatpak():
+            config = Config(scheme="expressive", seed="#3584e4", apply_flatpak=True)
+            result = Engine().apply(config=config, dry_run=True)
+            self.assertTrue(result.ok, [(r.key, r.status, r.detail) for r in result.reports])
+            self.assertTrue(result.dry_run)
+            self.assertEqual(
+                {r.key: r.status for r in result.reports},
+                {
+                    "gtk4": "applied",
+                    "gtk3": "applied",
+                    "ptyxis": "applied",
+                    "zed": "applied",
+                    "vscode": "applied",
+                    "firefox": "applied",
+                    "qt": "applied",
+                    "flatpak": "applied",
+                    "shell": "applied",
+                    "text-editor": "applied",
+                    "accent-folders": "applied",
+                    "gdm": "skipped",
+                    "accent": "applied",
+                },
+            )
 
     def test_every_toggle_can_be_disabled_and_reenabled(self) -> None:
         # Map toggle names to expected skipped backend keys
