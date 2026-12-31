@@ -251,23 +251,25 @@ class Engine:
                 return candidate
         return gnome_wallpaper(mode)
 
-    def _apply_mode_setting(self, config: Config, mode: str, state: State) -> bool:
+    def _apply_mode_setting(self, config: Config, mode: str, state: State, explicit: bool = True) -> bool:
         """For explicit light/dark modes keep GNOME's color-scheme in sync.
 
         Returns True when auto mode restored a previously remembered
         color-scheme (so the caller can re-resolve the active mode).
+
+        When ``explicit=False`` (daemon auto-apply), never restore an old
+        original color-scheme; only follow the system setting.
         """
         key = "color-scheme"
         if not gsettings.has_key(INTERFACE_SCHEMA, key):
             return False
         if config.mode == "auto":
             # In auto mode Monet follows the system's light/dark preference.
-            # If an explicit light/dark apply previously saved the original
-            # color-scheme, restore it once when switching back to auto and
-            # consume it so subsequent auto applies never override the
-            # system setting (which would force dark after the user picks
-            # light, e.g. Ptyxis showing the wrong variant).
-            if key in state.data["original"]:
+            # Only restore a previously remembered color-scheme when the user
+            # explicitly switched to "auto" in the GUI (explicit=True).  Daemon
+            # auto-applies (explicit=False) must not restore old originals,
+            # otherwise a quick-settings toggle would immediately flip back.
+            if explicit and key in state.data["original"]:
                 original = state.data["original"].pop(key)
                 if isinstance(original, str) and original:
                     gsettings.set_string(INTERFACE_SCHEMA, key, original)
@@ -369,7 +371,7 @@ class Engine:
                 save_config(disk_config)
 
             if not dry_run:
-                restored = self._apply_mode_setting(config, mode, state)
+                restored = self._apply_mode_setting(config, mode, state, explicit=not coalesce)
                 if restored and config.mode == "auto":
                     # The restore just flipped the system light/dark preference;
                     # the mode resolved before that is now stale (e.g. light while
