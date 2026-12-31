@@ -103,9 +103,10 @@ your original look.
   when the app is not installed; Firefox profiles are found once Firefox has
   created one.
 - Optional **GDM login-screen theming**: GDM (`gdm3`), its dconf setup
-  (`/usr/share/gdm/dconf`), `pkexec`/polkit for the one-time administrator
-  authorization, and systemd for automatic later updates. Without GDM the
-  switch is shown disabled and everything else works normally.
+  (`/usr/share/gdm/dconf`), `pkexec`/polkit for administrator authorization
+  when installing or updating the GDM helper, and systemd for automatic later
+  updates. Without GDM the switch is shown disabled and everything else works
+  normally.
 Debian / Ubuntu package hints:
 
 ```bash
@@ -248,7 +249,7 @@ monet-gnome apply --wallpaper ~/Pictures/wall.jpg
 monet-gnome apply --no-apply-qt --no-apply-flatpak
 monet-gnome apply --no-apply-vscode --no-apply-firefox
 monet-gnome apply --no-apply-shell
-monet-gnome apply --apply-gdm       # theme GDM too (asks for admin approval once)
+monet-gnome apply --apply-gdm       # theme GDM too (first setup asks for admin approval)
 monet-gnome apply --json
 
 monet-gnome preview --scheme rainbow --mode light   # terminal palette preview
@@ -256,7 +257,7 @@ monet-gnome preview --seed '#3584e4' --json
 
 monet-gnome set scheme=rainbow mode=auto
 monet-gnome set apply_flatpak=true apply_shell=true --apply
-monet-gnome set apply_gdm=true --apply   # first time asks for admin authorization
+monet-gnome set apply_gdm=true --apply   # first setup asks for admin authorization
 monet-gnome config [--json]
 
 monet-gnome status [--json]             # system, wallpaper, active theme
@@ -513,8 +514,23 @@ User Themes name.
 
 GDM runs as its own system user and cannot read your home directory, so its
 theme needs a small system-wide helper. Enabling **GDM login screen** (or
-`--apply-gdm`) asks for administrator authorization once through `pkexec` and
-installs:
+`--apply-gdm`) authorizes the changes through `pkexec`/polkit.
+
+The installer (`./install.sh`) installs the root-owned helper at
+`/usr/local/libexec/monet-gnome-gdm-helper` and a polkit policy at
+`/usr/share/polkit-1/actions/io.github.monetgnome.Monet.gdm-helper.policy`
+with your administrator approval (via `sudo`). Once that is done, applying the
+GDM theme needs a single `pkexec` authorization showing a short friendly
+reason ("Authentication is required to update the login screen theme") — not
+the helper path or command line — and later applies (including automatic
+wallpaper or dark-mode changes) sync through the spool without prompting again.
+
+Automatic (daemon) applies skip GDM entirely when the helper is missing,
+untrusted or outdated, so a background wallpaper or light/dark toggle never
+pops up a password prompt; the login screen is updated by an explicit Apply
+or `monet-gnome apply` instead.
+
+It installs:
 
 - `/usr/share/themes/monet-gnome/gnome-shell/gnome-shell.css` — the same
   generated Shell stylesheet, reusing the system Shell theme assets,
@@ -526,12 +542,15 @@ installs:
   greeter and pointing `picture-uri` / `picture-uri-dark` at a root-readable
   copy of your wallpaper in `/usr/share/backgrounds/monet-gnome/`,
 - `/usr/local/libexec/monet-gnome-gdm-helper` and the
-  `monet-gnome-gdm.path` + `monet-gnome-gdm.service` systemd units.
+  `monet-gnome-gdm.path` + `monet-gnome-gdm.service` systemd units,
+- the polkit policy that makes the authorization dialog show a short friendly
+  reason instead of the helper command line.
 
 It then runs GDM's own `generate-config` / dconf update step. Later applies
-(including automatic wallpaper or dark-mode changes) are queued through a
-user-writable spool in `/var/lib/monet-gnome-gdm/`; the systemd path unit
-picks them up and syncs the login screen without asking for a password again.
+(including automatic wallpaper or dark-mode changes, when the helper is
+installed) are queued through a user-writable spool in
+`/var/lib/monet-gnome-gdm/`; the systemd path unit picks them up and syncs
+the login screen without asking for a password again.
 The greeter also follows your desktop's font and icon settings (font,
 monospace/document fonts, icon and cursor themes from
 `org.gnome.desktop.interface`, synced when they change). Your wallpaper is
@@ -546,7 +565,14 @@ backends still apply.
 Turning the switch off or resetting removes the system theme, extension,
 dconf file, background copy, helper and systemd units, and refreshes GDM's
 compiled dconf configuration. If the helper is installed, removal also runs
-through the automatic sync path without re-prompting.
+through the automatic sync path without re-prompting; enabling GDM again
+reinstalls the helper (with admin authorization). On a fresh system where the
+installer was not run, the first GDM apply installs the helper via pkexec
+(one prompt for the install, one for the helper); re-running `./install.sh`
+installs both up front so subsequent GDM applies need only one friendly
+prompt. If `pkexec` is unavailable or a helper file cannot be trusted, Monet
+leaves it untouched and prints the manual `sudo install -D ...` command
+instead.
 
 ### GNOME accent color
 
@@ -779,8 +805,8 @@ python3 -m py_compile monet_gnome/*.py
   CSS variable names are best-effort and may need updates when Firefox changes
   its UI; the new-tab/home styling only colors the built-in page, not web
   content.
-- **GDM login-screen theming** requires a one-time administrator authorization
-  to install its root helper and systemd sync units. It is implemented as a
+- **GDM login-screen theming** requires administrator authorization to install
+  or update its root helper and systemd sync units. It is implemented as a
   root-owned GNOME Shell extension in GDM session mode plus a GDM dconf
   keyfile; it does not patch GDM or GNOME Shell. Unsupported wallpaper formats
   (for example SVG) leave the login background untouched. If systemd system
