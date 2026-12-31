@@ -93,7 +93,8 @@ class RefreshDeadlineTests(unittest.TestCase):
             return "", []
 
         with mock.patch.object(apps, "REFRESH_DEADLINE_SECONDS", 0.1), \
-                mock.patch.object(apps, "_refresh_app", side_effect=slow_refresh):
+                mock.patch.object(apps, "_refresh_app", side_effect=slow_refresh), \
+                mock.patch.object(apps, "_refresh_portal", return_value=("", [])):
             detail, warnings = apps.refresh_resident_apps()
 
         self.assertEqual(visited, ["nautilus"], "both apps ran past the deadline")
@@ -128,6 +129,11 @@ class RefreshDeadlineTests(unittest.TestCase):
 
 
 class RefreshResidentAppsTests(unittest.TestCase):
+    def setUp(self) -> None:
+        portal = mock.patch.object(apps, "_refresh_portal", return_value=("", []))
+        portal.start()
+        self.addCleanup(portal.stop)
+
     def test_details_from_multiple_apps_are_joined(self) -> None:
         results = {
             "nautilus": ("Nautilus will reload on next open", []),
@@ -154,6 +160,94 @@ class RefreshResidentAppsTests(unittest.TestCase):
             detail, warnings = apps.refresh_resident_apps()
         self.assertEqual(detail, "GNOME Software will reload on next open")
         self.assertEqual(warnings, ["Could not refresh resident Nautilus: boom"])
+
+    def test_portal_refresh_detail_and_warnings_are_included(self) -> None:
+        with mock.patch.object(apps, "_refresh_app", return_value=("", [])), \
+                mock.patch.object(
+                    apps,
+                    "_refresh_portal",
+                    return_value=("Portal dialogs will reload when idle", ["pw"]),
+                ):
+            detail, warnings = apps.refresh_resident_apps()
+        self.assertEqual(detail, "Portal dialogs will reload when idle")
+        self.assertEqual(warnings, ["pw"])
+
+
+class PortalRefreshTests(unittest.TestCase):
+    PORTAL_BUS = "org.freedesktop.impl.portal.desktop.gnome"
+    PORTAL_SERVICE = "xdg-desktop-portal-gnome.service"
+    REQUEST_PATH = "/org/freedesktop/portal/desktop/request"
+    SESSION_PATH = "/org/freedesktop/portal/desktop/session"
+
+    def test_idle_portal_is_try_restarted(self) -> None:
+        with mock.patch.object(apps, "_session_bus_has_owner", return_value=True), \
+                mock.patch.object(apps, "_portal_child_count", return_value=0), \
+                mock.patch.object(apps.shutil, "which", return_value="/usr/bin/systemctl"), \
+                mock.patch.object(apps, "run", return_value=_Result(returncode=0)) as run_mock:
+            detail, warnings = apps._refresh_portal()
+        run_mock.assert_called_once_with(
+            [
+                "/usr/bin/systemctl",
+                "--user",
+                "try-restart",
+                "xdg-desktop-portal-gnome.service",
+            ],
+            timeout=mock.ANY,
+        )
+        self.assertTrue(detail)
+        self.assertEqual(warnings, [])
+
+    def test_busy_portal_is_not_restarted_and_watcher_waits(self) -> None:
+        with mock.patch.object(apps, "_session_bus_has_owner", return_value=True), \
+                mock.patch.object(apps, "_portal_child_count", return_value=1), \
+                mock.patch.object(apps.shutil, "which", return_value="/usr/bin/systemctl"), \
+                mock.patch.object(apps, "_spawn_watcher", return_value=True) as spawn_mock, \
+                mock.patch.object(apps, "run") as run_mock:
+            detail, warnings = apps._refresh_portal()
+        run_mock.assert_not_called()
+        self.assertEqual(warnings, [])
+        self.assertIn("idle", detail)
+        spawn_mock.assert_called_once()
+        args = spawn_mock.call_args.args
+        self.assertEqual(args[0], "portal-refresh.lock")
+        self.assertEqual(args[1], self.PORTAL_BUS)
+        self.assertEqual(args[2], [self.REQUEST_PATH, self.SESSION_PATH])
+        self.assertEqual(
+            args[3],
+            ["/usr/bin/systemctl", "--user", "try-restart", self.PORTAL_SERVICE],
+        )
+
+    def test_unclear_portal_check_does_not_restart_or_spawn(self) -> None:
+        with mock.patch.object(apps, "_session_bus_has_owner", return_value=True), \
+                mock.patch.object(apps, "_portal_child_count", return_value=None), \
+                mock.patch.object(apps.shutil, "which", return_value="/usr/bin/systemctl"), \
+                mock.patch.object(apps, "_spawn_watcher") as spawn_mock, \
+                mock.patch.object(apps, "run") as run_mock:
+            detail, warnings = apps._refresh_portal()
+        run_mock.assert_not_called()
+        spawn_mock.assert_not_called()
+        self.assertEqual((detail, warnings), ("", []))
+
+    def test_portal_not_running_is_a_noop(self) -> None:
+        with mock.patch.object(apps, "_session_bus_has_owner", return_value=False), \
+                mock.patch.object(apps, "_portal_child_count") as count_mock, \
+                mock.patch.object(apps, "run") as run_mock:
+            self.assertEqual(apps._refresh_portal(), ("", []))
+        count_mock.assert_not_called()
+        run_mock.assert_not_called()
+
+    def test_portal_child_count_checks_both_paths(self) -> None:
+        with mock.patch.object(apps, "_children_at_path", side_effect=[0, 2]) as at_path:
+            self.assertEqual(apps._portal_child_count(), 2)
+        self.assertEqual(
+            [call.args for call in at_path.call_args_list],
+            [
+                (self.PORTAL_BUS, self.REQUEST_PATH),
+                (self.PORTAL_BUS, self.SESSION_PATH),
+            ],
+        )
+        with mock.patch.object(apps, "_children_at_path", side_effect=[0, None]):
+            self.assertIsNone(apps._portal_child_count())
 
 
 class WindowXmlTests(unittest.TestCase):

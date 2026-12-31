@@ -246,6 +246,53 @@ class ExtractClusterTests(unittest.TestCase):
         source = extract.extract_source_colors(str(path), limit=2)
         self.assertTrue(source)
 
+    def test_small_colourful_patches_yield_multiple_source_colours(self) -> None:
+        import math
+        import random
+
+        from gi.repository import GdkPixbuf, GLib
+
+        from monet_gnome import colors, extract
+
+        from tests.common import TEST_ROOT
+
+        path = TEST_ROOT / "small-vivid-patches.png"
+        rng, data = random.Random(0), bytearray()
+        for _ in range(80 * 80):
+            roll = rng.random()
+            if roll < 0.04:  # small blue-violet flecks
+                light, chroma, hue = rng.uniform(0.30, 0.70), rng.uniform(0.07, 0.11), 280
+            elif roll < 0.11:  # dull maroon patch
+                light, chroma, hue = 0.38, 0.065, 19
+            else:  # greys and near-greys
+                light, chroma, hue = rng.uniform(0.22, 0.75), rng.uniform(0.0, 0.025), rng.choice([100, 300])
+            a, b = chroma * math.cos(math.radians(hue)), chroma * math.sin(math.radians(hue))
+            data += bytes(colors.hex_to_rgb(colors.oklab_to_hex(light, a, b)))
+        GdkPixbuf.Pixbuf.new_from_bytes(
+            GLib.Bytes.new(bytes(data)), GdkPixbuf.Colorspace.RGB, False, 8, 80, 80, 240
+        ).savev(str(path), "png", [], [])
+
+        clusters = extract.extract_clusters(str(path))
+        source = extract.extract_source_colors(str(path), limit=5)
+        self.assertGreaterEqual(len(source), 2, clusters)
+        hues = [cluster["hue"] for cluster in clusters]
+        self.assertTrue(
+            any(min(abs(hue - 19), 360 - abs(hue - 19)) < 25 for hue in hues),
+            hues,
+        )
+        self.assertTrue(
+            any(min(abs(hue - 280), 360 - abs(hue - 280)) < 25 for hue in hues),
+            hues,
+        )
+        # share stays relative to every usable pixel, not just the colourful
+        # subset used for clustering.
+        self.assertLess(sum(cluster["share"] for cluster in clusters), 0.20)
+        again = extract.extract_clusters(str(path))
+        self.assertEqual(
+            [(c["hex"], c["hue"], c["share"], c["score"]) for c in clusters],
+            [(c["hex"], c["hue"], c["share"], c["score"]) for c in again],
+        )
+
 
 class BuiltinContrastTests(unittest.TestCase):
     def test_contrast_changes_palette(self) -> None:
