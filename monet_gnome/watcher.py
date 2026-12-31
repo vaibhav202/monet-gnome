@@ -171,23 +171,23 @@ class Watcher:
             if candidate_path:
                 names.append(Path(candidate_path).name)
         if "config.json" in names:
-            # A mode-only save (the GUI's Auto/Light/Dark buttons) is a single
+            # A scheme-only save (the GUI's scheme dropdown) is a single
             # click that should reach the desktop quickly; other preferences
             # keep the longer coalescing window. Compare against the snapshot
             # of the last accepted configuration so duplicate file-monitor
             # events for the same save keep the short delay.
             current = load_config().to_dict()
             previous = self._config_snapshot
-            mode_only = (
+            scheme_only = (
                 previous is not None
-                and current.get("mode") != previous.get("mode")
+                and current.get("scheme") != previous.get("scheme")
                 and all(
                     value == previous.get(key)
                     for key, value in current.items()
-                    if key != "mode"
+                    if key != "scheme"
                 )
             )
-            delay = MODE_DEBOUNCE_MS if mode_only else DEBOUNCE_MS
+            delay = MODE_DEBOUNCE_MS if scheme_only else DEBOUNCE_MS
             self._schedule("configuration changed", delay_ms=delay)
 
     def _on_wallpaper_changed(self, _monitor: Any, _file: Any, _other: Any, event: Any) -> None:
