@@ -397,6 +397,7 @@ class Engine:
                 state=state,
                 dry_run=dry_run,
                 wallpaper=wallpaper_path,
+                is_automatic=coalesce,
             )
             reports: list[BackendReport] = []
             for backend in BACKENDS:
