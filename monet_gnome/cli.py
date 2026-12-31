@@ -471,6 +471,13 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         else:
             helper_state = "not installed yet (first enable asks for an administrator password)"
         checks.append(("GDM sync helper", os.path.isdir(backends.gdm_helper.SPOOL_DIR), helper_state))
+    gdm_install_cmd = ""
+    if gdm_ok and not os.path.isdir(backends.gdm_helper.SPOOL_DIR) and not args.json:
+        gdm_install_cmd = (
+            "sudo install -D -m 755 -o root -g root "
+            f"{Path(backends.gdm_helper.__file__).resolve()} "
+            f"{backends.gdm_helper.HELPER_PATH}"
+        )
     checks.append(
         (
             "systemd user session",
@@ -495,6 +502,10 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     else:
         for name, ok, detail in checks:
             print(f"  [{'ok' if ok else '!!'}] {name}: {detail}")
+        if gdm_install_cmd:
+            print()
+            print("Install the root-owned GDM helper once (requires administrator approval):")
+            print(f"  {gdm_install_cmd}")
     return 0
 
 
@@ -557,7 +568,7 @@ def build_parser() -> argparse.ArgumentParser:
         ("apply_vscode", "VS Code theme extension"),
         ("apply_firefox", "Firefox browser, new-tab and home CSS"),
         ("apply_shell", "GNOME Shell theming (Monet's Shell extension)"),
-        ("apply_gdm", "GDM login-screen theming (asks for admin authorization once)"),
+        ("apply_gdm", "GDM login-screen theming (install/update asks for admin authorization)"),
         ("sync_accent", "GNOME accent sync"),
         ("modern_gtk3", "modern GTK3 tweaks"),
         ("auto_apply", "automatic re-theming"),
