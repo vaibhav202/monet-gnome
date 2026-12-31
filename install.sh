@@ -59,7 +59,7 @@ Installs ${APP_NAME} into your home directory:
 At apply time Monet themes GTK4/libadwaita, GTK3, Qt and Flatpak apps, syncs the
 GNOME accent color, generates a GNOME Shell user theme loaded through Monet's
 own per-user Shell extension (desktop and lock screen), and can optionally
-theme the GDM login screen (asks for administrator approval once).
+theme the GDM login screen (installing or updating its helper asks for administrator approval).
 
 Options:
   --no-service    Install the systemd unit but do not enable/start it now.
@@ -169,6 +169,29 @@ fi
 
 echo "Installed $APP_NAME into $INSTALL_DIR"
 
+# ---------------------------------------------------------------------------
+# Optional GDM login-screen helper (root-owned) + polkit policy
+#
+# Installed here (with the user's sudo) rather than on demand via pkexec, so
+# that the first GDM apply needs a single pkexec authorization showing a short
+# friendly reason instead of a command path, and subsequent automatic applies
+# never prompt at all.
+
+GDM_HELPER_SRC="$SOURCE_DIR/monet_gnome/gdm_helper.py"
+GDM_POLICY_SRC="$SOURCE_DIR/data/io.github.monetgnome.Monet.gdm-helper.policy"
+if [ -f "$GDM_HELPER_SRC" ] && [ -f "$GDM_POLICY_SRC" ]; then
+    if command -v sudo >/dev/null 2>&1; then
+        if sudo install -D -m 755 -o root -g root "$GDM_HELPER_SRC" /usr/local/libexec/monet-gnome-gdm-helper \
+                && sudo install -D -m 644 "$GDM_POLICY_SRC" /usr/share/polkit-1/actions/io.github.monetgnome.Monet.gdm-helper.policy; then
+            echo "Installed the root-owned GDM login-screen helper and polkit policy."
+        else
+            echo "note: could not install the GDM helper/policy; GDM theming will install the helper on demand via pkexec." >&2
+        fi
+    else
+        echo "note: sudo not found; skipping GDM helper installation (GDM theming will install it on demand via pkexec)." >&2
+    fi
+fi
+
 # Remove artifacts left by older versions that bundled the optional matugen
 # engine. Only Monet-owned paths are touched; a system/user matugen is left
 # alone.
@@ -261,7 +284,7 @@ if [ "$SERVICE_STATUS" -eq 1 ]; then
     echo "  The background service is running; it re-themes when your wallpaper or dark mode changes."
 fi
 echo "  GNOME Shell theming installs Monet's own small Shell extension; log out and back in once after the first apply."
-echo "  Optional GDM login-screen theming is a switch in Monet's System tab (asks for admin approval once)."
+echo "  Optional GDM login-screen theming is a switch in Monet's System tab (installing or updating its helper asks for admin approval)."
 echo "  'monet-gnome doctor' shows whether Shell, GDM and all other backends are available."
 
 case ":$PATH:" in
