@@ -290,8 +290,9 @@ class Engine:
         requested_mode: str | None = None
         if coalesce and not dry_run:
             config = config or load_config()
-            if config.mode == "auto":
-                requested_mode = resolve_mode(config)
+            # Always follow system mode; remember the requested mode for stale
+            # coalesced apply detection.
+            requested_mode = resolve_mode(config)
 
         with _apply_lock(lock_timeout):
             config = config or load_config()
