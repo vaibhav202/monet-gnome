@@ -139,13 +139,19 @@ def _kmeans(
 # palette when the wallpaper has nothing more colourful to offer.
 MIN_SEED_CHROMA = 0.03
 
+# Small vivid details (a flower, a bird, a few petals) disappear when k-means
+# spends most of its clusters on the large near-grey background.  When enough
+# pixels are clearly colourful, cluster those vivid pixels separately so the
+# small patches survive, then keep only well-separated hues.
+MIN_CLUSTER_CHROMA = 0.05
+MIN_COLOURFUL_SHARE = 0.05
+MIN_COLOURFUL_PIXELS = 32
+MIN_HUE_SEPARATION = 30.0
 
-def extract_clusters(path: str) -> list[dict[str, Any]]:
-    """Return wallpaper clusters sorted from most to least useful as a seed."""
-    points = _load_pixels(path)
-    total = float(len(points))
-    raw_clusters = _kmeans(points)
 
+def _clusters_from_raw(
+    raw_clusters: list[list[float]], total: float
+) -> list[dict[str, Any]]:
     clusters: list[dict[str, Any]] = []
     for lightness, a, b, count in raw_clusters:
         chroma = math.hypot(a, b)
@@ -166,8 +172,46 @@ def extract_clusters(path: str) -> list[dict[str, Any]]:
                 "score": score,
             }
         )
-
     clusters.sort(key=lambda item: item["score"], reverse=True)
+    return clusters
+
+
+def _dedupe_hues(clusters: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    kept: list[dict[str, Any]] = []
+    for cluster in clusters:
+        if any(
+            abs((cluster["hue"] - other["hue"] + 180.0) % 360.0 - 180.0)
+            < MIN_HUE_SEPARATION
+            for other in kept
+        ):
+            continue
+        kept.append(cluster)
+    return kept
+
+
+def extract_clusters(path: str) -> list[dict[str, Any]]:
+    """Return wallpaper clusters sorted from most to least useful as a seed."""
+    points = _load_pixels(path)
+    total = float(len(points))
+    colourful_points = [
+        point
+        for point in points
+        if math.hypot(point[1], point[2]) >= MIN_CLUSTER_CHROMA
+    ]
+    if (
+        len(colourful_points) >= MIN_COLOURFUL_PIXELS
+        and len(colourful_points) / total >= MIN_COLOURFUL_SHARE
+    ):
+        clusters = _clusters_from_raw(_kmeans(colourful_points), total)
+        selected = _dedupe_hues(
+            [item for item in clusters if item["chroma"] >= MIN_SEED_CHROMA]
+        )
+        if selected:
+            return selected
+
+    # Fallback for grey or nearly monochrome wallpapers: cluster every pixel
+    # so the image still yields a usable neutral seed.
+    clusters = _clusters_from_raw(_kmeans(points), total)
     colourful = [item for item in clusters if item["chroma"] >= MIN_SEED_CHROMA]
     return colourful or clusters
 

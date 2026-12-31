@@ -113,7 +113,7 @@ SWITCH_CONFIG = (
         "apply_gdm",
         "gdm",
         "Login screen",
-        "Also theme the login screen (asks for your password once)",
+        "Also theme the login screen (administrator approval on helper install/update)",
     ),
     (
         "sync_accent",

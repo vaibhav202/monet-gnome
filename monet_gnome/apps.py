@@ -14,6 +14,7 @@ idle process, without interrupting the user.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -27,6 +28,13 @@ from . import paths
 from .util import run
 
 _REFRESH_TIMEOUT = 6 * 60 * 60
+
+PORTAL_BUS_NAME = "org.freedesktop.impl.portal.desktop.gnome"
+PORTAL_SERVICE = "xdg-desktop-portal-gnome.service"
+PORTAL_IDLE_PATHS = (
+    "/org/freedesktop/portal/desktop/request",
+    "/org/freedesktop/portal/desktop/session",
+)
 
 # Upper bound on how long refreshing resident apps may delay an apply.  A slow
 # or hung resident app used to stretch a single apply to tens of seconds —
@@ -63,9 +71,10 @@ RESIDENT_APPS = (
 )
 
 _DEFERRED_WATCHER = r"""
-import fcntl, re, subprocess, sys, time
+import fcntl, json, re, subprocess, sys, time
 
-lock_path, bus_name, window_path, executable, timeout = sys.argv[1:6]
+lock_path, bus_name, timeout, command_json, *paths = sys.argv[1:]
+command = json.loads(command_json)
 lock = open(lock_path, "w")
 try:
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -99,11 +108,11 @@ def _owner():
     except Exception:
         return False
 
-def _has_windows():
+def _has_children(path):
     try:
         result = _bus().call_sync(
             bus_name,
-            window_path,
+            path,
             "org.freedesktop.DBus.Introspectable",
             "Introspect",
             None,
@@ -126,11 +135,11 @@ deadline = time.monotonic() + float(timeout)
 while time.monotonic() < deadline:
     if not _owner():
         sys.exit(0)
-    windows = _has_windows()
-    if windows is False:
+    states = [_has_children(path) for path in paths]
+    if all(state is False for state in states):
         try:
             subprocess.run(
-                [executable, "--quit"],
+                command,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 timeout=8,
@@ -183,8 +192,8 @@ def _window_children_from_xml(xml: str) -> int:
         return len(re.findall(r"<node\s+name=", xml))
 
 
-def _window_count(app: _ResidentApp) -> int | None:
-    """Return the number of window objects exported by *app*, or None."""
+def _children_at_path(bus_name: str, path: str) -> int | None:
+    """Return the number of child objects at *path*, or None if unclear."""
     if not os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
         return None
     try:
@@ -197,8 +206,8 @@ def _window_count(app: _ResidentApp) -> int | None:
     try:
         bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
         result = bus.call_sync(
-            app.bus_name,
-            app.window_path,
+            bus_name,
+            path,
             "org.freedesktop.DBus.Introspectable",
             "Introspect",
             None,
@@ -216,6 +225,22 @@ def _window_count(app: _ResidentApp) -> int | None:
         return None
     except Exception:  # noqa: BLE001
         return None
+
+
+def _window_count(app: _ResidentApp) -> int | None:
+    """Return the number of window objects exported by *app*, or None."""
+    return _children_at_path(app.bus_name, app.window_path)
+
+
+def _portal_child_count() -> int | None:
+    """Count active portal request/session objects, or None if unclear."""
+    total = 0
+    for path in PORTAL_IDLE_PATHS:
+        count = _children_at_path(PORTAL_BUS_NAME, path)
+        if count is None:
+            return None
+        total += count
+    return total
 
 
 def _quit_app(
@@ -245,21 +270,26 @@ def _quit_app(
     return False, lines[-1] if lines else "refresh timed out"
 
 
-def _spawn_deferred_watcher(app: _ResidentApp, executable: str) -> bool:
-    """Watch for the app's windows closing, then quit the idle process."""
+def _spawn_watcher(
+    lock_name: str,
+    bus_name: str,
+    watched_paths: list[str],
+    command: list[str],
+) -> bool:
+    """Run *command* once every D-Bus object path is clear of children."""
     try:
         paths.ensure_directories()
-        lock_path = paths.STATE_DIR / f"{app.key}-refresh.lock"
+        lock_path = paths.STATE_DIR / lock_name
         subprocess.Popen(
             [
                 sys.executable or "/usr/bin/python3",
                 "-c",
                 _DEFERRED_WATCHER,
                 str(lock_path),
-                app.bus_name,
-                app.window_path,
-                executable,
+                bus_name,
                 str(_REFRESH_TIMEOUT),
+                json.dumps(command),
+                *watched_paths,
             ],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
@@ -270,6 +300,16 @@ def _spawn_deferred_watcher(app: _ResidentApp, executable: str) -> bool:
         return True
     except Exception:  # noqa: BLE001
         return False
+
+
+def _spawn_deferred_watcher(app: _ResidentApp, executable: str) -> bool:
+    """Watch for the app's windows closing, then quit the idle process."""
+    return _spawn_watcher(
+        f"{app.key}-refresh.lock",
+        app.bus_name,
+        [app.window_path],
+        [executable, "--quit"],
+    )
 
 
 def _refresh_app(
@@ -300,6 +340,56 @@ def _refresh_app(
     ]
 
 
+def _refresh_portal(deadline: float | None = None) -> tuple[str, list[str]]:
+    """Restart xdg-desktop-portal-gnome when idle so its dialogs reload CSS.
+
+    Never restarts while a request/session object exists (an open file
+    chooser or screen share) and never restarts when that state cannot be
+    determined.  Never raises.
+    """
+    if deadline is not None and time.monotonic() >= deadline:
+        return "", ["Could not refresh portal dialogs: timed out"]
+    if not _session_bus_has_owner(PORTAL_BUS_NAME):
+        return "", []
+    children = _portal_child_count()
+    if children is None:
+        # Cannot tell whether a picker or screen share is active; leave it.
+        return "", []
+    systemctl = shutil.which("systemctl")
+    if not systemctl:
+        return "", []
+    command = [systemctl, "--user", "try-restart", PORTAL_SERVICE]
+    if children > 0:
+        if _spawn_watcher(
+            "portal-refresh.lock",
+            PORTAL_BUS_NAME,
+            list(PORTAL_IDLE_PATHS),
+            command,
+        ):
+            return "Portal dialogs will reload when idle", []
+        return "", [
+            "Portal dialogs are open; close them and reopen to load the new colors"
+        ]
+    try:
+        timeout = (
+            5.0
+            if deadline is None
+            else max(0.5, min(5.0, deadline - time.monotonic()))
+        )
+        result = run(command, timeout=timeout)
+    except Exception as error:  # noqa: BLE001
+        return "", [f"Could not refresh portal dialogs: {error}"]
+    if result.returncode != 0:
+        lines = [
+            line.strip()
+            for line in (result.stderr or result.stdout or "").splitlines()
+            if line.strip()
+        ]
+        detail = lines[-1] if lines else f"systemctl exited with {result.returncode}"
+        return "", [f"Could not refresh portal dialogs: {detail}"]
+    return "Portal dialogs will reload on next open", []
+
+
 def refresh_resident_apps() -> tuple[str, list[str]]:
     """Quit resident apps that would otherwise keep stale CSS.
 
@@ -323,6 +413,16 @@ def refresh_resident_apps() -> tuple[str, list[str]]:
         if detail:
             details.append(detail)
         warnings.extend(app_warnings)
+    if time.monotonic() >= deadline:
+        warnings.append("Could not refresh portal dialogs: timed out")
+    else:
+        try:
+            detail, portal_warnings = _refresh_portal(deadline)
+        except Exception as error:  # noqa: BLE001
+            detail, portal_warnings = "", [f"Could not refresh portal dialogs: {error}"]
+        if detail:
+            details.append(detail)
+        warnings.extend(portal_warnings)
     return "; ".join(details), warnings
 
 
