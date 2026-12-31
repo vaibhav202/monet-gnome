@@ -288,16 +288,10 @@ class Watcher:
         config = load_config()
         self._config_snapshot = config.to_dict()
         if apply_on_start and config.auto_apply:
-            try:
-                apply_now("startup")
-            except ApplyLockError:
-                self._pending_reason = "startup"
-                if self._log_changes and not self._lock_wait_logged:
-                    log("startup: waiting for another apply to finish", echo=False)
-                    self._lock_wait_logged = True
-                self._timeout_id = GLib.timeout_add(LOCK_RETRY_MS, self._run_pending)
-            except Exception as error:  # noqa: BLE001
-                log(f"startup apply failed: {error}")
+            # Run startup apply asynchronously (after main loop starts) so the
+            # daemon becomes responsive immediately and doesn't block login/app
+            # launches with a ~4s theme apply.
+            GLib.idle_add(self._run_startup_apply, priority=GLib.PRIORITY_LOW)
         self._refresh_wallpaper_monitor()
 
         GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, self._quit)
@@ -310,6 +304,19 @@ class Watcher:
             )
         self._loop.run()
         return 0
+
+    def _run_startup_apply(self) -> bool:
+        try:
+            apply_now("startup")
+        except ApplyLockError:
+            self._pending_reason = "startup"
+            if self._log_changes and not self._lock_wait_logged:
+                log("startup: waiting for another apply to finish", echo=False)
+                self._lock_wait_logged = True
+            self._timeout_id = GLib.timeout_add(LOCK_RETRY_MS, self._run_pending)
+        except Exception as error:  # noqa: BLE001
+            log(f"startup apply failed: {error}")
+        return GLib.SOURCE_REMOVE
 
 
 def run_daemon(*, once: bool = False) -> int:
