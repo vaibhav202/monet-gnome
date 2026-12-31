@@ -6,8 +6,23 @@ import atexit
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
+
+# Paths in monet_gnome are bound at import time from the XDG environment, so
+# importing tests.common after any monet_gnome module leaves those constants
+# pointing at the REAL home.  reset_environment() would then delete real user
+# data (Firefox profiles, Nautilus bookmarks, editor settings).  Fail loudly.
+_already_loaded = sorted(
+    name for name in sys.modules if name == "monet_gnome" or name.startswith("monet_gnome.")
+)
+if _already_loaded:
+    raise RuntimeError(
+        "tests.common must be imported BEFORE any monet_gnome module; "
+        f"already loaded: {', '.join(_already_loaded)}. "
+        "Otherwise test environment isolation would target the real home."
+    )
 
 TEST_ROOT = Path(tempfile.mkdtemp(prefix="monet-gnome-tests-"))
 atexit.register(lambda: shutil.rmtree(TEST_ROOT, ignore_errors=True))
@@ -139,6 +154,13 @@ def _background_set(key: str, value: str) -> None:
 
 def reset_environment() -> None:
     """Fresh config/state/cache dirs and deterministic desktop settings."""
+    # Defense in depth: never delete anything outside the isolated test root.
+    for path in (paths.CONFIG_HOME, paths.DATA_HOME, paths.STATE_HOME, paths.CACHE_HOME, HOME_DIR):
+        if path != TEST_ROOT and TEST_ROOT not in path.parents:
+            raise RuntimeError(
+                f"refusing to reset non-isolated path {path}; "
+                f"expected everything under {TEST_ROOT}"
+            )
     for directory in (paths.CONFIG_DIR, paths.STATE_DIR, paths.CACHE_DIR):
         shutil.rmtree(directory, ignore_errors=True)
     # Files Monet writes live directly under CONFIG_HOME as well.
