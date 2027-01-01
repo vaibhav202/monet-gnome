@@ -115,6 +115,25 @@ if command -v update-desktop-database >/dev/null 2>&1 && [ -d "$DATA_HOME/applic
     update-desktop-database "$DATA_HOME/applications" >/dev/null 2>&1 || true
 fi
 
+# 4b. Remove the root-owned GDM login-screen helper and its polkit policy
+# installed by ./install.sh (or on demand via pkexec).  These live outside
+# $HOME, so they are only removed when they actually exist.
+GDM_HELPER="/usr/local/libexec/monet-gnome-gdm-helper"
+GDM_POLICY="/usr/share/polkit-1/actions/io.github.monetgnome.Monet.gdm-helper.policy"
+if [ -e "$GDM_HELPER" ] || [ -e "$GDM_POLICY" ]; then
+    if command -v sudo >/dev/null 2>&1; then
+        if sudo rm -f "$GDM_HELPER" "$GDM_POLICY"; then
+            echo "Removed the root-owned GDM helper and polkit policy."
+        else
+            echo "warning: could not remove the GDM helper/policy:" >&2
+            echo "         sudo rm -f $GDM_HELPER $GDM_POLICY" >&2
+        fi
+    else
+        echo "warning: sudo not found; remove the GDM helper/policy manually:" >&2
+        echo "         sudo rm -f $GDM_HELPER $GDM_POLICY" >&2
+    fi
+fi
+
 # 5. Optional purge of settings, state and backups.
 if [ "$PURGE" -eq 1 ]; then
     rm -rf "$CONFIG_HOME/monet-gnome" "$STATE_HOME/monet-gnome" "$CACHE_HOME/monet-gnome"
