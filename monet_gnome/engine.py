@@ -249,31 +249,6 @@ class Engine:
                 return candidate
         return gnome_wallpaper(mode)
 
-    def _apply_mode_setting(self, config: Config, mode: str, state: State, explicit: bool = True) -> bool:
-        """For explicit light/dark modes keep GNOME's color-scheme in sync.
-
-        Returns True when auto mode restored a previously remembered
-        color-scheme (so the caller can re-resolve the active mode).
-
-        When ``explicit=False`` (daemon auto-apply), never restore an old
-        original color-scheme; only follow the system setting.
-        """
-        key = "color-scheme"
-        if not gsettings.has_key(INTERFACE_SCHEMA, key):
-            return False
-        # Always follow system light/dark preference; only restore a previously
-        # remembered color-scheme when the user explicitly switched to "auto"
-        # in the GUI (explicit=True).  Daemon auto-applies (explicit=False)
-        # must not restore old originals, otherwise a quick-settings toggle
-        # would immediately flip back.
-        if explicit and key in state.data["original"]:
-            original = state.data["original"].pop(key)
-            if isinstance(original, str) and original:
-                gsettings.set_string(INTERFACE_SCHEMA, key, original)
-                state.save()
-                return True
-        return False
-
     def apply(
         self,
         *,
@@ -360,27 +335,6 @@ class Engine:
                     **{**config.to_dict(), "last_seed": "", "last_mode": ""}
                 )
                 save_config(disk_config)
-
-            if not dry_run:
-                restored = self._apply_mode_setting(config, mode, state, explicit=not coalesce)
-                if restored:
-                    # The restore just flipped the system light/dark preference;
-                    # the mode resolved before that is now stale (e.g. light while
-                    # the restored scheme is prefer-dark).  Re-resolve so this
-                    # apply themes for the mode the user actually ends up with.
-                    new_mode = resolve_mode(config)
-                    if new_mode != mode:
-                        mode = new_mode
-                        if palette is not None and config.seed == "auto":
-                            try:
-                                palette = self.build_palette(
-                                    config,
-                                    mode,
-                                    wallpaper=self._wallpaper_for(config, mode),
-                                    warnings=warnings,
-                                )
-                            except PaletteError:
-                                pass  # keep the previous palette rather than fail
 
             wallpaper_path = self._wallpaper_for(config, mode)
             context = ApplyContext(
