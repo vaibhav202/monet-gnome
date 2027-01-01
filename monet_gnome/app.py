@@ -177,8 +177,8 @@ def _apply_worker(
     # _on_apply already saved the config before queueing this worker; passing
     # save=False prevents a delayed Apply from overwriting newer settings.
     result = engine.apply(config=config, palette=palette, mode=mode, save=False)
-    # The engine may re-resolve the mode after restoring color-scheme and
-    # rebuild an auto-seeded palette; report what was actually applied.
+    # The engine re-resolves the system mode after acquiring the apply lock and
+    # may rebuild an auto-seeded palette; report what was actually applied.
     return result.palette or palette, warnings, result
 
 
