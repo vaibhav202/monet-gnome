@@ -47,8 +47,8 @@ class EngineFlowTests(unittest.TestCase):
         result = Engine().apply(config=config, save=True)
 
         self.assertTrue(result.ok, [(r.key, r.status, r.detail) for r in result.reports])
-        # Mode should match system color-scheme
-        self.assertIn(result.mode, ("light", "dark"))
+        # Mode follows the system color-scheme (reset_environment sets light).
+        self.assertEqual(result.mode, "light")
         self.assertEqual(result.palette.engine, "builtin")
         self.assertEqual(result.palette.scheme, "expressive")
         palette = result.palette
@@ -185,6 +185,34 @@ class EngineFlowTests(unittest.TestCase):
         self.assertTrue(third.ok)
         self.assertEqual(third.mode, "light")
         self.assertIn("light", third.reports[0].detail)
+
+    def test_apply_never_writes_color_scheme_even_with_stale_original(self) -> None:
+        # Upgrading from the old explicit Light/Dark mode can leave a stale
+        # original["color-scheme"] behind.  No apply (manual or daemon) may
+        # restore it over the system's current preference.
+        from monet_gnome import watcher
+
+        paths.ensure_directories()
+        state = State()
+        state.data["original"]["color-scheme"] = "default"
+        state.save()
+        gsettings.set_string(QT_SCHEMA, "color-scheme", "prefer-dark")
+        base = dict(
+            seed="#3584e4",
+            apply_gtk3=False,
+            apply_qt=False,
+            apply_flatpak=False,
+            sync_accent=False,
+        )
+        manual = Engine().apply(config=Config(**base), save=True)
+        self.assertTrue(manual.ok)
+        self.assertEqual(manual.mode, "dark")
+        self.assertEqual(gsettings.get_string(QT_SCHEMA, "color-scheme"), "prefer-dark")
+
+        daemon = watcher.apply_now("system light/dark mode changed")
+        self.assertTrue(daemon.ok)
+        self.assertEqual(daemon.mode, "dark")
+        self.assertEqual(gsettings.get_string(QT_SCHEMA, "color-scheme"), "prefer-dark")
 
     def test_disabling_backends_removes_their_changes(self) -> None:
         config = Config(seed="#ff5500", apply_flatpak=False)
