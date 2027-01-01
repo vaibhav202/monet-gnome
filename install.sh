@@ -3,8 +3,8 @@
 # background daemon unit into ~/.local.
 # GNOME Shell theming uses the system Shell stylesheet and Monet's own small
 # per-user Shell extension (installed at apply time; standard User Themes is an
-# optional reload bridge); optional GDM login-screen theming installs its root
-# helper on demand through pkexec, not here.
+# optional reload bridge); the optional GDM login-screen helper and polkit
+# policy are installed root-owned below with sudo when available.
 set -euo pipefail
 
 APP_ID="io.github.monetgnome.Monet"
@@ -174,8 +174,8 @@ echo "Installed $APP_NAME into $INSTALL_DIR"
 #
 # Installed here (with the user's sudo) rather than on demand via pkexec, so
 # that the first GDM apply needs a single pkexec authorization showing a short
-# friendly reason instead of a command path, and subsequent automatic applies
-# never prompt at all.
+# friendly reason instead of a command path, and subsequent syncs through the
+# installed root service never prompt at all.
 
 GDM_HELPER_SRC="$SOURCE_DIR/monet_gnome/gdm_helper.py"
 GDM_POLICY_SRC="$SOURCE_DIR/data/io.github.monetgnome.Monet.gdm-helper.policy"
