@@ -246,6 +246,43 @@ class ExtractClusterTests(unittest.TestCase):
         source = extract.extract_source_colors(str(path), limit=2)
         self.assertTrue(source)
 
+    def test_muted_wallpaper_keeps_main_colours_with_small_vivid_patch(self) -> None:
+        import math
+
+        from gi.repository import GdkPixbuf, GLib
+
+        from monet_gnome import colors, extract
+
+        from tests.common import TEST_ROOT
+
+        path = TEST_ROOT / "muted-blue-red.png"
+        data = bytearray()
+        for index in range(80 * 80):
+            if index % 100 < 6:  # 6% vivid red patch
+                light, chroma, hue = 0.6, 0.14, 25
+            else:  # muted blue background
+                light = 0.45 + 0.30 * ((index % 80) / 79.0)
+                chroma, hue = 0.042, 250
+            a, b = chroma * math.cos(math.radians(hue)), chroma * math.sin(math.radians(hue))
+            data += bytes(colors.hex_to_rgb(colors.oklab_to_hex(light, a, b)))
+        GdkPixbuf.Pixbuf.new_from_bytes(
+            GLib.Bytes.new(bytes(data)), GdkPixbuf.Colorspace.RGB, False, 8, 80, 80, 240
+        ).savev(str(path), "png", [], [])
+
+        clusters = extract.extract_clusters(str(path))
+        self.assertGreaterEqual(len(clusters), 2, clusters)
+        hues = [cluster["hue"] for cluster in clusters]
+        self.assertTrue(
+            any(min(abs(hue - 25), 360 - abs(hue - 25)) < 25 for hue in hues),
+            hues,
+        )
+        self.assertTrue(
+            any(min(abs(hue - 250), 360 - abs(hue - 250)) < 30 for hue in hues),
+            hues,
+        )
+        source = extract.extract_source_colors(str(path), limit=5)
+        self.assertGreaterEqual(len(source), 2, source)
+
     def test_small_colourful_patches_yield_multiple_source_colours(self) -> None:
         import math
         import random
