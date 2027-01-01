@@ -265,7 +265,7 @@ def _human_status(status: dict[str, Any]) -> None:
     config = status["config"]
     print("\nSettings")
     print(
-        f"  mode={config['mode']} scheme={config['scheme']} "
+        f"  scheme={config['scheme']} "
         f"seed={config['seed']} source_index={config['source_index']} contrast={config['contrast']}"
     )
     enabled = [
@@ -460,23 +460,59 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     checks.append(("GNOME Shell theming", shell_ok, shell_detail))
     gdm_ok, gdm_detail = backends.GdmBackend().available()
     checks.append(("GDM login-screen theming", gdm_ok, gdm_detail))
+    gdm_install_cmds: list[str] = []
     if gdm_ok:
-        if os.path.isdir(backends.gdm_helper.SPOOL_DIR):
-            helper_state = (
-                "automatic background sync active"
-                if backends._gdm_auto_sync_ready()
-                else "spool exists; systemd sync unit is not active"
+        helper = backends._trusted_helper_path()
+        helper_stale = helper is not None and backends._gdm_helper_stale()
+        if helper is not None:
+            if helper_stale:
+                helper_detail = "installed but outdated (re-run ./install.sh to update it)"
+            elif backends._gdm_auto_sync_ready():
+                helper_detail = "installed · automatic background sync active"
+            else:
+                helper_detail = "installed · updates ask for administrator approval"
+            checks.append(("GDM sync helper", True, helper_detail))
+        elif backends._gdm_helper_missing():
+            checks.append(
+                (
+                    "GDM sync helper",
+                    False,
+                    "not installed yet (first enable asks for an administrator password)",
+                )
             )
         else:
-            helper_state = "not installed yet (first enable asks for an administrator password)"
-        checks.append(("GDM sync helper", os.path.isdir(backends.gdm_helper.SPOOL_DIR), helper_state))
-    gdm_install_cmd = ""
-    if gdm_ok and not os.path.isdir(backends.gdm_helper.SPOOL_DIR) and not args.json:
-        gdm_install_cmd = (
-            "sudo install -D -m 755 -o root -g root "
-            f"{Path(backends.gdm_helper.__file__).resolve()} "
-            f"{backends.gdm_helper.HELPER_PATH}"
-        )
+            checks.append(
+                (
+                    "GDM sync helper",
+                    False,
+                    "present but not trusted (must be root-owned; libexec/helper must not be group/world-writable)",
+                )
+            )
+        policy_path = backends._gdm_policy_path()
+        policy_ok = backends._gdm_policy_current()
+        if policy_ok:
+            policy_detail = f"installed ({policy_path})"
+        elif policy_path.is_file():
+            policy_detail = f"outdated ({policy_path})"
+        else:
+            policy_detail = f"not installed ({policy_path})"
+        checks.append(("GDM polkit policy", policy_ok, policy_detail))
+        if not args.json:
+            if helper is None or helper_stale:
+                gdm_install_cmds.append(
+                    "sudo install -D -m 755 -o root -g root "
+                    f"{Path(backends.gdm_helper.__file__).resolve()} "
+                    f"{backends.gdm_helper.HELPER_PATH}"
+                )
+            if not policy_ok:
+                policy_src = (
+                    Path(backends.__file__).resolve().parent.parent
+                    / "data"
+                    / backends.POLKIT_POLICY_FILE
+                )
+                gdm_install_cmds.append(
+                    f"sudo install -D -m 644 {policy_src} {policy_path}"
+                )
     checks.append(
         (
             "systemd user session",
@@ -501,10 +537,14 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     else:
         for name, ok, detail in checks:
             print(f"  [{'ok' if ok else '!!'}] {name}: {detail}")
-        if gdm_install_cmd:
+        if gdm_install_cmds:
             print()
-            print("Install the root-owned GDM helper once (requires administrator approval):")
-            print(f"  {gdm_install_cmd}")
+            print(
+                "Install or update the root-owned GDM helper and polkit policy "
+                "(requires administrator approval):"
+            )
+            for command in gdm_install_cmds:
+                print(f"  {command}")
     return 0
 
 
