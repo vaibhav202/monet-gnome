@@ -198,22 +198,30 @@ def extract_clusters(path: str) -> list[dict[str, Any]]:
         for point in points
         if math.hypot(point[1], point[2]) >= MIN_CLUSTER_CHROMA
     ]
+
+    # Start from all pixels so muted main colours survive, then add vivid
+    # hues that are clearly distinct from the base palette.
+    every = _clusters_from_raw(_kmeans(points), total)
+    base = [cluster for cluster in every if cluster["chroma"] >= MIN_SEED_CHROMA] or every
+    extras: list[dict[str, Any]] = []
     if (
         len(colourful_points) >= MIN_COLOURFUL_PIXELS
         and len(colourful_points) / total >= MIN_COLOURFUL_SHARE
     ):
-        clusters = _clusters_from_raw(_kmeans(colourful_points), total)
-        selected = _dedupe_hues(
-            [item for item in clusters if item["chroma"] >= MIN_SEED_CHROMA]
-        )
-        if selected:
-            return selected
-
-    # Fallback for grey or nearly monochrome wallpapers: cluster every pixel
-    # so the image still yields a usable neutral seed.
-    clusters = _clusters_from_raw(_kmeans(points), total)
-    colourful = [item for item in clusters if item["chroma"] >= MIN_SEED_CHROMA]
-    return colourful or clusters
+        vivid = _clusters_from_raw(_kmeans(colourful_points), total)
+        extras = [
+            cluster
+            for cluster in _dedupe_hues(vivid)
+            if cluster["chroma"] >= MIN_SEED_CHROMA
+            and all(
+                colors.circular_hue_distance(cluster["hue"], other["hue"])
+                >= MIN_HUE_SEPARATION
+                for other in base
+            )
+        ]
+    # Only the first 5 reach the picker, so keep a slot for an added hue.
+    head = base[:4] if extras else base
+    return head + extras + base[len(head):]
 
 
 def extract_source_colors(path: str, limit: int = 5) -> list[str]:
