@@ -1294,6 +1294,16 @@ def _stat_path(path: Path) -> os.stat_result:
     return path.stat()
 
 
+def _staff_gid() -> int | None:
+    """GID of the ``staff`` group, when this system defines it."""
+    try:
+        import grp
+
+        return grp.getgrnam("staff").gr_gid
+    except (ImportError, KeyError):
+        return None
+
+
 def _trusted_helper_path() -> Path | None:
     """The root-owned GDM helper, if it cannot be replaced by this user.
 
@@ -1302,6 +1312,12 @@ def _trusted_helper_path() -> Path | None:
     directory), another process running as the user could swap it between
     password approval and execution and run arbitrary code as root.  Only the
     root-owned system helper at ``gdm_helper.HELPER_PATH`` is trusted.
+
+    Debian's /usr/local is root:staff 2775 by default (Policy 9.1.2), so
+    ancestors above the helper's own folder may be group-writable when the
+    group is root or staff - staff users can already install programs there.
+    The helper's own folder and the helper file itself must stay closed to
+    group/other writes.
     """
     path = Path(gdm_helper.HELPER_PATH)
     try:
@@ -1310,22 +1326,28 @@ def _trusted_helper_path() -> Path | None:
         return None
     if info.st_uid != 0 or not stat.S_ISREG(info.st_mode) or (info.st_mode & 0o022):
         return None
-    parent = path.parent
+    own_folder = path.parent
+    parent = own_folder
+    staff_gid = _staff_gid()
     while True:
         try:
             pinfo = _stat_path(parent)
         except OSError:
             return None
-        # Every directory on the way to the helper must be root-owned and
-        # closed to group/other writes, including the helper's own folder:
-        # a root-owned but world-writable folder lets another user replace
-        # the helper between approval and execution.
-        if (
-            pinfo.st_uid != 0
-            or not stat.S_ISDIR(pinfo.st_mode)
-            or (pinfo.st_mode & 0o022)
-        ):
+        if pinfo.st_uid != 0 or not stat.S_ISDIR(pinfo.st_mode):
             return None
+        # World-writable directories are never trusted, including ancestors.
+        if pinfo.st_mode & 0o002:
+            return None
+        if pinfo.st_mode & 0o020:
+            # Group write is only allowed above the helper's own folder and
+            # only for the root or staff group.
+            allowed_gid = parent != own_folder and (
+                pinfo.st_gid == 0
+                or (staff_gid is not None and pinfo.st_gid == staff_gid)
+            )
+            if not allowed_gid:
+                return None
         if parent == parent.parent:
             return path
         parent = parent.parent
@@ -1967,15 +1989,21 @@ class GdmBackend(Backend):
         # untrusted or outdated, theming GDM would require installing or
         # replacing it via pkexec; skip GDM for this automatic apply and
         # leave the login screen to an explicit Apply/CLI command instead.
-        if context.is_automatic and (
-            _trusted_helper_path() is None or _gdm_helper_stale()
-        ):
-            return BackendReport(
-                self.key,
-                self.title,
-                "skipped",
-                "GDM helper not installed or outdated · automatic apply skipped the login screen",
-            )
+        if context.is_automatic:
+            if _trusted_helper_path() is None or _gdm_helper_stale():
+                return BackendReport(
+                    self.key,
+                    self.title,
+                    "skipped",
+                    "GDM helper not installed or outdated · automatic apply skipped the login screen",
+                )
+            if not _gdm_auto_sync_ready():
+                return BackendReport(
+                    self.key,
+                    self.title,
+                    "skipped",
+                    "GDM auto-sync not set up · automatic apply skipped the login screen",
+                )
         try:
             stylesheet = shell_theme.render_shell_css(context.palette, context.mode)
         except shell_theme.ShellThemeError as error:
