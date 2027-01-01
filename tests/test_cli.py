@@ -167,6 +167,52 @@ class CliTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertTrue(out.startswith("Monet "))
 
+    def test_status_human_output_does_not_require_config_mode(self) -> None:
+        code, out, err = invoke("status")
+        self.assertEqual(code, 0, err)
+        self.assertIn("Settings", out)
+        self.assertIn("scheme=tonal-spot", out)
+
+    def test_doctor_reports_installed_gdm_helper_and_policy_without_hint(self) -> None:
+        from pathlib import Path
+
+        from monet_gnome import gdm_helper
+        from tests.common import TEST_ROOT
+
+        with mock.patch.object(backends.GdmBackend, "available", return_value=(True, "test")), \
+                mock.patch.object(
+                    backends,
+                    "_trusted_helper_path",
+                    return_value=Path(gdm_helper.HELPER_PATH),
+                ), \
+                mock.patch.object(backends, "_gdm_helper_stale", return_value=False), \
+                mock.patch.object(backends, "_gdm_auto_sync_ready", return_value=True), \
+                mock.patch.object(backends, "_gdm_policy_current", return_value=True), \
+                mock.patch.object(
+                    gdm_helper, "SPOOL_DIR", str(TEST_ROOT / "absent-gdm-spool")
+                ):
+            code, out, err = invoke("doctor")
+        self.assertEqual(code, 0, err)
+        self.assertIn("GDM sync helper", out)
+        self.assertIn("GDM polkit policy", out)
+        self.assertNotIn("Install the root-owned GDM helper", out)
+        self.assertNotIn("sudo install", out)
+
+    def test_doctor_shows_helper_and_policy_install_commands_when_missing(self) -> None:
+        from monet_gnome import gdm_helper
+
+        with mock.patch.object(backends.GdmBackend, "available", return_value=(True, "test")), \
+                mock.patch.object(backends, "_trusted_helper_path", return_value=None), \
+                mock.patch.object(backends, "_gdm_helper_missing", return_value=True), \
+                mock.patch.object(backends, "_gdm_policy_current", return_value=False), \
+                mock.patch.object(backends, "_gdm_helper_stale", return_value=True):
+            code, out, err = invoke("doctor")
+        self.assertEqual(code, 0, err)
+        self.assertIn(gdm_helper.HELPER_PATH, out)
+        self.assertIn("sudo install", out)
+        self.assertIn(backends.POLKIT_POLICY_FILE, out)
+        self.assertIn("/usr/share/polkit-1/actions", out)
+
 
 if __name__ == "__main__":
     unittest.main()
