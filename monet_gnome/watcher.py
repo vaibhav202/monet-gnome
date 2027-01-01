@@ -285,9 +285,9 @@ class Watcher:
         config = load_config()
         self._config_snapshot = config.to_dict()
         if apply_on_start and config.auto_apply:
-            # Run startup apply asynchronously (after main loop starts) so the
-            # daemon becomes responsive immediately and doesn't block login/app
-            # launches with a ~4s theme apply.
+            # Defer the startup apply to a low-priority idle callback so the
+            # main loop starts first.  The apply still runs on the main loop
+            # and blocks it while theming (about a few seconds).
             GLib.idle_add(self._run_startup_apply, priority=GLib.PRIORITY_LOW)
         self._refresh_wallpaper_monitor()
 
