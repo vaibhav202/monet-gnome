@@ -205,9 +205,6 @@ The window has a top tab bar with four pages:
 1. **Appearance** — live preview at the top (light/dark mini windows rendered
    with the current palette, the active-mode badge, and eight swatches with
    hex values; click a swatch to copy its hex), followed by:
-   - **Mode**: Auto (follows GNOME's light/dark preference), Light or Dark.
-     Choosing Light/Dark also sets GNOME's `color-scheme`; returning to Auto
-     restores the original value.
    - **Scheme**: any of the ten Material schemes, with a short description.
    - **Seed color**: pick a custom color, or press **Use wallpaper** to go back
      to deriving the seed from the wallpaper.
@@ -242,7 +239,7 @@ settings and the Qt environment.
 ```bash
 monet-gnome apply                       # build palette + apply to enabled backends
 monet-gnome apply --dry-run             # show what would happen, change nothing
-monet-gnome apply --scheme expressive --mode dark
+monet-gnome apply --scheme expressive
 monet-gnome apply --seed '#ff5500'
 monet-gnome apply --source-index 1 --contrast 0.3
 monet-gnome apply --wallpaper ~/Pictures/wall.jpg
@@ -252,10 +249,10 @@ monet-gnome apply --no-apply-shell
 monet-gnome apply --apply-gdm       # theme GDM too (first setup asks for admin approval)
 monet-gnome apply --json
 
-monet-gnome preview --scheme rainbow --mode light   # terminal palette preview
+monet-gnome preview --scheme rainbow   # terminal palette preview
 monet-gnome preview --seed '#3584e4' --json
 
-monet-gnome set scheme=rainbow mode=auto
+monet-gnome set scheme=rainbow
 monet-gnome set apply_flatpak=true apply_shell=true --apply
 monet-gnome set apply_gdm=true --apply   # first setup asks for admin authorization
 monet-gnome config [--json]
@@ -526,9 +523,9 @@ the helper path or command line — and later applies (including automatic
 wallpaper or dark-mode changes) sync through the spool without prompting again.
 
 Automatic (daemon) applies skip GDM entirely when the helper is missing,
-untrusted or outdated, so a background wallpaper or light/dark toggle never
-pops up a password prompt; the login screen is updated by an explicit Apply
-or `monet-gnome apply` instead.
+untrusted or outdated, or when the automatic sync service is not active, so a
+background wallpaper or light/dark toggle never pops up a password prompt;
+the login screen is updated by an explicit Apply or `monet-gnome apply` instead.
 
 It installs:
 
@@ -548,9 +545,9 @@ It installs:
 
 It then runs GDM's own `generate-config` / dconf update step. Later applies
 (including automatic wallpaper or dark-mode changes, when the helper is
-installed) are queued through a user-writable spool in
-`/var/lib/monet-gnome-gdm/`; the systemd path unit picks them up and syncs
-the login screen without asking for a password again.
+installed and the sync service is active) are queued through a user-writable
+spool in `/var/lib/monet-gnome-gdm/`; the systemd path unit picks them up and
+syncs the login screen without asking for a password again.
 The greeter also follows your desktop's font and icon settings (font,
 monospace/document fonts, icon and cursor themes from
 `org.gnome.desktop.interface`, synced when they change). Your wallpaper is
@@ -572,7 +569,10 @@ installer was not run, the first GDM apply installs the helper via pkexec
 installs both up front so subsequent GDM applies need only one friendly
 prompt. If `pkexec` is unavailable or a helper file cannot be trusted, Monet
 leaves it untouched and prints the manual `sudo install -D ...` command
-instead.
+instead. The helper file and its `/usr/local/libexec` folder must be root-owned
+and closed to group/other writes; ancestors above that may be group-writable
+only when the group is `root` or `staff` (Debian's `root:staff 2775`
+`/usr/local`).
 
 ### GNOME accent color
 
