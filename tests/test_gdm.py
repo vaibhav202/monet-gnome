@@ -1153,22 +1153,46 @@ class GdmBackendTests(unittest.TestCase):
         self.assertEqual(report.status, "skipped", report.detail)
         run_mock.assert_not_called()
 
-    def test_automatic_apply_still_themes_gdm_when_helper_current(self) -> None:
-        # With a trusted, up-to-date helper an automatic apply syncs GDM
-        # (through the spool or pkexec) instead of skipping it.
+    def test_automatic_apply_skips_gdm_when_auto_sync_not_ready(self) -> None:
+        # A trusted, current helper is not enough for a background apply:
+        # without the root auto-sync service it would run pkexec and pop up a
+        # password prompt, so it must skip instead.
         state = State()
-        seen: dict = {}
+        with mock.patch.object(backends, "run") as run_mock:
+            report = self.backend.apply(self._context(state=state, is_automatic=True))
+        self.assertEqual(report.status, "skipped", report.detail)
+        self.assertIn("automatic apply skipped", report.detail)
+        run_mock.assert_not_called()
 
-        def fake_run(arguments, **_kwargs):
-            seen["arguments"] = list(arguments)
-            return _HelperResult(
-                stdout=json.dumps({"ok": True, "error": "", "warnings": [], "auto_sync": False})
+    def test_automatic_apply_still_themes_gdm_when_helper_current(self) -> None:
+        # With a trusted, up-to-date helper and auto-sync ready an automatic
+        # apply syncs GDM through the spool without pkexec.
+        state = State()
+        spool = Path(tempfile.mkdtemp(prefix="monet-gdm-spool-"))
+        status_dir = Path(tempfile.mkdtemp(prefix="monet-gdm-status-"))
+        self.addCleanup(lambda: __import__("shutil").rmtree(spool, ignore_errors=True))
+        self.addCleanup(lambda: __import__("shutil").rmtree(status_dir, ignore_errors=True))
+        status_file = status_dir / "status.json"
+
+        def fake_write(staging: Path, request: dict) -> None:
+            (spool / request["css"]).write_text(
+                (staging / request["css"]).read_text(encoding="utf-8"), encoding="utf-8"
+            )
+            (spool / "request.json").write_text(json.dumps(request), encoding="utf-8")
+            status_file.write_text(
+                json.dumps({"ok": True, "error": "", "id": request["id"], "warnings": []}),
+                encoding="utf-8",
             )
 
-        with mock.patch.object(backends, "run", side_effect=fake_run):
+        with mock.patch.object(backends, "_gdm_auto_sync_ready", return_value=True), \
+                mock.patch.object(gdm_helper, "SPOOL_DIR", str(spool)), \
+                mock.patch.object(gdm_helper, "STATUS_FILE", str(status_file)), \
+                mock.patch.object(backends, "_write_spool_apply", side_effect=fake_write), \
+                mock.patch.object(backends, "run") as run_mock:
             report = self.backend.apply(self._context(state=state, is_automatic=True))
         self.assertEqual(report.status, "applied", report.detail)
-        self.assertIn("apply", seen["arguments"])
+        run_mock.assert_not_called()
+        self.assertTrue(state.data["gdm"]["auto_sync"])
 
     def test_manual_apply_prompts_when_helper_missing(self) -> None:
         # An explicit Apply is allowed to prompt (install+helper) since the
@@ -1448,6 +1472,54 @@ class GdmHelperSecurityTests(unittest.TestCase):
             ),
         ), mock.patch.object(backends.os, "geteuid", return_value=1000):
             self.assertIsNone(backends._trusted_helper_path())
+
+    def test_trusted_helper_path_allows_group_writable_usr_local_for_staff_or_root(self) -> None:
+        # Debian Policy 9.1.2 allows /usr/local to be root:staff 2775.
+        # Group write is acceptable only for ancestors above the helper's own
+        # folder and only when the group is root or staff.
+        path = Path(gdm_helper.HELPER_PATH)
+        staff_gid = 50
+
+        def get_helper(
+            *,
+            local_gid: int = staff_gid,
+            local_mode: int = 0o2775,
+            usr_gid: int = 0,
+            usr_mode: int = 0o755,
+            libexec_gid: int = 0,
+            libexec_mode: int = 0o755,
+            helper_gid: int = 0,
+            helper_mode: int = 0o755,
+        ):
+            entries = {
+                path: (0, stat.S_IFREG | helper_mode, helper_gid),
+                Path("/usr/local/libexec"): (0, stat.S_IFDIR | libexec_mode, libexec_gid),
+                Path("/usr/local"): (0, stat.S_IFDIR | local_mode, local_gid),
+                Path("/usr"): (0, stat.S_IFDIR | usr_mode, usr_gid),
+                Path("/"): (0, stat.S_IFDIR | 0o755, 0),
+            }
+
+            def fake_stat(p: Path):
+                uid, mode, gid = entries.get(
+                    p, (0, stat.S_IFDIR | 0o755, 0)
+                )
+                return mock.Mock(st_uid=uid, st_mode=mode, st_gid=gid)
+
+            with mock.patch.object(backends, "_stat_path", side_effect=fake_stat), \
+                    mock.patch.object(backends, "_staff_gid", return_value=staff_gid):
+                return backends._trusted_helper_path()
+
+        self.assertEqual(get_helper(), path)
+        self.assertEqual(get_helper(local_gid=0), path)
+        self.assertEqual(get_helper(usr_gid=staff_gid, usr_mode=0o2775), path)
+
+        # Other groups, world-writable ancestors, and group-writable helper
+        # folder or helper itself are still rejected.
+        self.assertIsNone(get_helper(local_gid=100))
+        self.assertIsNone(get_helper(local_mode=0o2777))
+        self.assertIsNone(get_helper(usr_gid=100, usr_mode=0o2775))
+        self.assertIsNone(get_helper(libexec_gid=staff_gid, libexec_mode=0o2775))
+        self.assertIsNone(get_helper(helper_gid=staff_gid, helper_mode=0o775))
 
 
 class GdmPolicyTests(unittest.TestCase):
